@@ -151,7 +151,7 @@ class ObjectFactory {
     private final CardDatabase cardDatabase;
 
     /** Create a card from deck list */
-    public Card createCard(CardName name, PlayerId owner) {
+    public Card createCard(CardName name, Player owner) {
         var definition = cardDatabase.getDefinition(name);
         return new Card(
             idGenerator.nextId(),
@@ -161,7 +161,7 @@ class ObjectFactory {
     }
 
     /** Create a token from blueprint */
-    public Token createToken(TokenBlueprint blueprint, PlayerId owner) {
+    public Token createToken(TokenBlueprint blueprint, Player owner) {
         return new Token(
             idGenerator.nextId(),
             owner,
@@ -170,7 +170,7 @@ class ObjectFactory {
     }
 
     /** Create a copy of an object */
-    public Copy createCopy(GameObject original, PlayerId owner) {
+    public Copy createCopy(GameObject original, Player owner) {
         return new Copy(
             idGenerator.nextId(),
             owner,
@@ -205,7 +205,7 @@ class CharacteristicsCalculator {
 | ObjectFactory         | Creates cards, tokens, copies                       |
 | CharacteristicsCalc.  | Calculates characteristics via LayerSystem          |
 | LayerSystem           | Applies continuous effects to characteristics       |
-| ZoneManager           | Tracks which zone objects are in                    |
+| GameState             | Aggregates all zones, provides object lookup        |
 | ObjectIdGenerator     | Assigns unique IDs to all objects                   |
 | CardDatabase          | Provides card definitions for card creation         |
 | ContinuousEffectReg.  | Stores copy/modification effects for layer system   |
@@ -224,13 +224,20 @@ record ObjectId(UUID value) {
 
 ### Zone Change Identity Rule (Rule 400.7)
 
-When an object moves to a new zone, it becomes a **new object** with no memory of its previous existence:
+When an object moves to a new zone, it becomes a **new object** with no memory of its previous existence.
+
+Zone changes are orchestrated by `GameActionProcessor` (not yet implemented). Currently, zones are data structures accessed through `GameState`:
 
 ```java
-interface ZoneManager {
-    /** Move object to new zone, returning NEW object ID */
-    ObjectId moveToZone(ObjectId objectId, Zone destination, Cause cause);
+// Current: GameState provides zone access
+public interface GameState {
+    Optional<GameObject> findObject(ObjectId id);
+    Optional<Zone<?>> findZone(ObjectId id);
+    // ... zone accessors
 }
+
+// Future: GameActionProcessor will handle zone moves with proper
+// replacement effects, LKI, and event firing
 ```
 
 Exceptions (object "remembers" itself):
@@ -322,12 +329,12 @@ Every object has an owner and (if relevant) a controller:
 ```java
 interface Owned {
     /** The player who owns this object (never changes) */
-    PlayerId owner();
+    Player owner();
 }
 
 interface Controlled extends Owned {
     /** The player who controls this object (can change) */
-    PlayerId controller();
+    Player controller();
 }
 ```
 

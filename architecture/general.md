@@ -180,8 +180,8 @@ The engine tracks:
 │                        GameObject                             │
 ├───────────────────────────────────────────────────────────────┤
 │  id: ObjectId           (unique identifier)                   │
-│  owner: PlayerId        (never changes)                       │
-│  controller: PlayerId   (can change)                          │
+│  owner: Player          (never changes)                       │
+│  controller: Player     (can change)                          │
 │  zone: Zone             (current location)                    │
 │  zoneTimestamp: long    (when entered zone)                   │
 │  characteristics: ...   (calculated)                          │

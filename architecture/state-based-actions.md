@@ -47,7 +47,7 @@ State-based actions ensure the game state remains consistent:
 │                              │                                │
 │                              ▼                                │
 │  ┌─────────────────────────────────────────────────────────┐  │
-│  │                GameActionProcessor                      │  │
+│  │                GameEventProcessor                       │  │
 │  │     (Executes state changes with replacement effects)   │  │
 │  └───────────────────────────┬─────────────────────────────┘  │
 │                              │                                │
@@ -78,15 +78,15 @@ State-based actions ensure the game state remains consistent:
 │  4. All applicable SBAs collected (not applied yet)           │
 │     │                                                         │
 │     ▼                                                         │
-│  5. SBAEngine calls GameActionProcessor for each action       │
+│  5. SBAEngine calls GameEventProcessor for each action       │
 │     (destroy, putInGraveyard, exile, etc.)                    │
 │     │                                                         │
 │     ▼                                                         │
-│  6. GameActionProcessor applies replacement effects           │
+│  6. GameEventProcessor applies replacement effects           │
 │     ("If ~ would die, exile it instead")                      │
 │     │                                                         │
 │     ▼                                                         │
-│  7. GameActionProcessor posts events → triggers detected      │
+│  7. GameEventProcessor posts events → triggers detected      │
 │     │                                                         │
 │     ▼                                                         │
 │  8. If any SBAs applied → repeat from step 1                  │
@@ -99,13 +99,13 @@ State-based actions ensure the game state remains consistent:
 ### Key Classes
 
 ```java
-/** Called by GameLoop before granting priority */
+/// Called by GameLoop before granting priority.
 class SBAEngine {
     private final List<SBAChecker> checkers;
-    private final GameActionProcessor actionProcessor;
+    private final GameEventProcessor actionProcessor;
     private final LayerSystem layerSystem;
 
-    /** Run SBA loop until no more apply */
+    /// Run SBA loop until no more apply.
     public void checkAndApply(GameState state) {
         boolean anyApplied;
         do {
@@ -125,29 +125,33 @@ class SBAEngine {
             return false;
         }
 
-        // Apply all simultaneously via GameActionProcessor
-        for (var app : applications) {
-            app.execute(actionProcessor, state);
-        }
+        // Apply all simultaneously via GameEventProcessor.
+        // Each SBA creates a GameEvent that goes through the full pipeline:
+        // replacement effects → resolution → trigger detection → notification
+        var events = applications.stream()
+            .map(SBAApplication::createEvent)
+            .toList();
+        actionProcessor.processBatch(events);
+
         return true;
     }
 }
 
-/** Each SBA type has a checker */
+/// Each SBA type has a checker.
 interface SBAChecker {
     List<SBAApplication> findApplications(GameState state, LayerSystem layers);
 }
 
-/** Example: Zero toughness checker */
+/// Example: Zero toughness checker (Rule 704.5f).
 class ZeroToughnessChecker implements SBAChecker {
     @Override
     public List<SBAApplication> findApplications(GameState state, LayerSystem layers) {
         return state.battlefield().creatures().stream()
             .filter(c -> layers.getToughness(c.id(), state) <= 0)
             .map(c -> new SBAApplication(
-                c.id(),
                 SBAType.ZERO_TOUGHNESS,
-                (processor, s) -> processor.putInGraveyard(c.id(), Cause.sba(SBAType.ZERO_TOUGHNESS))
+                // Creates DiesEvent with StateBasedAction cause
+                () -> new DiesEvent(c, new DiesEvent.DeathCause.StateBasedAction())
             ))
             .toList();
     }
@@ -161,7 +165,7 @@ class ZeroToughnessChecker implements SBAChecker {
 | GameLoop              | Calls SBAEngine.checkAndApply() before priority     |
 | SBAEngine             | Coordinates SBA checking loop                       |
 | LayerSystem           | Provides calculated P/T, types for SBA checks       |
-| GameActionProcessor   | Executes the actual state changes (with replacement)|
+| GameEventProcessor   | Executes the actual state changes (with replacement)|
 | ReplacementEffectReg. | Modifies SBA results ("dies" → "exile instead")     |
 | TriggerRegistry       | Detects triggers from SBA results                   |
 | LastKnownInfo         | Captured before SBAs for trigger references         |
@@ -534,21 +538,30 @@ for (var sba : sbas) {
 
 ### Replacement Effects
 
-SBA results can be replaced:
+SBA results go through GameEventProcessor and can be replaced:
 
 ```java
-// "If ~ would die, exile it instead"
+/// "If ~ would die, exile it instead"
 class DiesReplacementEffect implements ReplacementEffect {
+    private final ObjectId permanentId;
+
     @Override
-    public boolean appliesTo(Event event, GameState state) {
+    public boolean appliesTo(GameEvent event, GameState state) {
         return event instanceof DiesEvent dies
-            && dies.objectId().equals(this.permanentId);
+            && dies.permanent().id().equals(permanentId);
     }
 
     @Override
-    public ReplacementResult replace(Event event, GameState state) {
+    public ReplacementResult replace(GameEvent event, GameState state) {
+        var dies = (DiesEvent) event;
         return new ReplacementResult.Modified(
-            new ExiledEvent(event.objectId(), Zone.BATTLEFIELD)
+            new ExileEvent(
+                dies.permanent().card(),
+                ZoneType.BATTLEFIELD,
+                dies.permanent().controller(),
+                new Cause.StateBasedAction(SBAType.LETHAL_DAMAGE),
+                false
+            )
         );
     }
 }
@@ -556,13 +569,14 @@ class DiesReplacementEffect implements ReplacementEffect {
 
 ### Triggers from SBAs
 
-SBAs generate events that can trigger abilities:
+SBAs generate `GameEvent`s that go through the GameEventProcessor's trigger detection:
 
-- Creature dying → "When ~ dies" triggers
-- Permanent going to graveyard → "When ~ is put into a graveyard" triggers
-- Player losing → "When a player loses" triggers
+- Creature dying → `DiesEvent` → "When ~ dies" triggers
+- Zero toughness → `DiesEvent` → same triggers (creature dies, goes to graveyard)
+- Planeswalker with 0 loyalty → `PutIntoGraveyardEvent` → "When ~ is put into a graveyard" triggers
+- Player losing → Handled separately (ends game for that player)
 
-These triggers are queued and put on stack after the SBA loop completes.
+These triggers are detected by `TriggerDetector`, added to the `TriggerQueue`, and put on the stack after the SBA loop completes (before priority is granted).
 
 ## Related Systems
 

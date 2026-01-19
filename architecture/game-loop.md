@@ -69,7 +69,7 @@ The game loop manages turns, phases, steps, and priority - the fundamental flow 
 │                              │                                │
 │                              ▼                                │
 │  ┌─────────────────────────────────────────────────────────┐  │
-│  │                 GameActionProcessor                     │  │
+│  │                 GameEventProcessor                     │  │
 │  │              (Executes all state changes)               │  │
 │  └─────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────────────────────────────────┘
@@ -97,7 +97,7 @@ The game loop manages turns, phases, steps, and priority - the fundamental flow 
 │     │   │ b. TriggerQueue.flushToStack()                   │  │
 │     │   │ c. PrioritySystem gives priority to AP           │  │
 │     │   │ d. Wait for player action or pass                │  │
-│     │   │ e. If action → execute via GameActionProcessor   │  │
+│     │   │ e. If action → execute via GameEventProcessor   │  │
 │     │   │ f. If all pass and stack empty → exit loop       │  │
 │     │   │ g. If all pass and stack not empty → resolve top │  │
 │     │   │ h. Repeat from (a)                               │  │
@@ -210,7 +210,7 @@ class PrioritySystem {
 | TriggerQueue          | Collects triggers, flushes to stack in APNAP order  |
 | StackManager          | Resolves top of stack when all pass                 |
 | PlayerInputHandler    | Async interface for player decisions                |
-| GameActionProcessor   | Executes all player actions and state changes       |
+| GameEventProcessor   | Executes all player actions and state changes       |
 | EventBus              | Notifies of turn/phase/step start/end               |
 
 ## Phase/Step Processing

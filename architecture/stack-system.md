@@ -102,7 +102,7 @@ Triggered abilities go through a **queue** before reaching the stack:
 │  Event occurs (e.g., creature dies)                           │
 │           │                                                   │
 │           ▼                                                   │
-│  GameActionProcessor.process(DiesEvent)                       │
+│  GameEventProcessor.process(DiesEvent)                       │
 │           │                                                   │
 │           ├── Resolution: creature moves to graveyard         │
 │           │                                                   │
@@ -137,7 +137,7 @@ Triggered abilities go through a **queue** before reaching the stack:
 | **Priority System** | Resolution trigger | Resolver runs when all players pass |
 | **Cost System** | Cost calculation | SpellCastingProcess uses CostCalculator at 601.2f |
 | **Ability System** | Ability resolution | AbilityOnStack resolves through Resolver |
-| **Action Processing** | Resolution events | All effects go through GameActionProcessor |
+| **Action Processing** | Resolution events | All effects go through GameEventProcessor |
 | **Game Loop** | Trigger flushing | TriggerQueue flushes before priority given |
 
 ## Relevant Rules

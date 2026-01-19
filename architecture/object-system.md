@@ -100,7 +100,7 @@ The object system manages all game objects: cards, permanents, spells, tokens, a
 │  Tokens (during game):                                        │
 │  1. Resolver executes "create a token" effect                 │
 │  2. Calls ObjectFactory.createToken(blueprint)                │
-│  3. GameActionProcessor.enterBattlefield(token)               │
+│  3. GameEventProcessor.enterBattlefield(token)               │
 │                                                               │
 │  Copies (during game):                                        │
 │  1. Resolver executes "becomes a copy" or "create a copy"     │
@@ -226,7 +226,7 @@ record ObjectId(UUID value) {
 
 When an object moves to a new zone, it becomes a **new object** with no memory of its previous existence.
 
-Zone changes are orchestrated by `GameActionProcessor` (not yet implemented). Currently, zones are data structures accessed through `GameState`:
+Zone changes are orchestrated by `GameEventProcessor` (not yet implemented). Currently, zones are data structures accessed through `GameState`:
 
 ```java
 // Current: GameState provides zone access
@@ -236,7 +236,7 @@ public interface GameState {
     // ... zone accessors
 }
 
-// Future: GameActionProcessor will handle zone moves with proper
+// Future: GameEventProcessor will handle zone moves with proper
 // replacement effects, LKI, and event firing
 ```
 

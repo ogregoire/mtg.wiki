@@ -23,7 +23,7 @@ Events are immutable records representing things that happen in the game. They s
 │  │                       EventBus                          │  │
 │  │               (Simple pub/sub routing)                  │  │
 │  │                                                         │  │
-│  │  • Receives finalized events from GameActionProcessor   │  │
+│  │  • Receives finalized events from GameEventProcessor   │  │
 │  │  • Routes to all interested subscribers                 │  │
 │  │  • NO game logic - just message delivery                │  │
 │  └─────────────────────────────────────────────────────────┘  │
@@ -36,7 +36,7 @@ Events are immutable records representing things that happen in the game. They s
 └───────────────────────────────────────────────────────────────┘
 ```
 
-**Note**: The EventBus does NOT handle replacement effects, resolution, or trigger detection. Those responsibilities belong to the [GameActionProcessor](action-processing.md).
+**Note**: The EventBus does NOT handle replacement effects, resolution, or trigger detection. Those responsibilities belong to the [GameEventProcessor](action-processing.md).
 
 ## Who Is Responsible?
 
@@ -45,8 +45,8 @@ Events are immutable records representing things that happen in the game. They s
 │                    EVENT ORCHESTRATION                        │
 │                                                               │
 │  ┌─────────────────────────────────────────────────────────┐  │
-│  │               GameActionProcessor                       │  │
-│  │         (Creates and posts events to bus)               │  │
+│  │                GameEventProcessor                       │  │
+│  │          (Creates and posts events to bus)              │  │
 │  └───────────────────────────┬─────────────────────────────┘  │
 │                              │                                │
 │                              ▼                                │
@@ -62,10 +62,10 @@ Events are immutable records representing things that happen in the game. They s
 │  └───────────┘        └────────────┘        └───────────┘     │
 │                                                               │
 │  Publishers:                                                  │
-│  • GameActionProcessor  - All state change events             │
-│  • SBAEngine            - Posts via GameActionProcessor       │
-│  • CombatManager        - Posts via GameActionProcessor       │
-│  • Resolver             - Posts via GameActionProcessor       │
+│  • GameEventProcessor  - All state change events             │
+│  • SBAEngine            - Posts via GameEventProcessor       │
+│  • CombatManager        - Posts via GameEventProcessor       │
+│  • Resolver             - Posts via GameEventProcessor       │
 │                                                               │
 │  Subscribers:                                                 │
 │  • UIObserver           - Updates visual display              │
@@ -84,7 +84,7 @@ Events are immutable records representing things that happen in the game. They s
 │  1. Component requests state change                           │
 │     │                                                         │
 │     ▼                                                         │
-│  2. GameActionProcessor receives request                      │
+│  2. GameEventProcessor receives request                      │
 │     │                                                         │
 │     ▼                                                         │
 │  3. Replacement effects applied (may modify event)            │
@@ -106,8 +106,8 @@ Events are immutable records representing things that happen in the game. They s
 ### Key Classes
 
 ```java
-/** Creates events after state changes - only GameActionProcessor posts */
-class GameActionProcessor {
+/** Creates events after state changes - only GameEventProcessor posts */
+class GameEventProcessor {
     private final EventBus eventBus;
     private final EventFactory eventFactory;
 
@@ -170,7 +170,7 @@ class Game {
 
 | System                | Role with Events                                    |
 |-----------------------|-----------------------------------------------------|
-| GameActionProcessor   | Only component that posts events to the bus         |
+| GameEventProcessor   | Only component that posts events to the bus         |
 | TriggerWatcher        | Subscribes to detect which triggered abilities fire |
 | TriggerRegistry       | Stores active triggers; TriggerWatcher queries it   |
 | UIObserver            | Subscribes to update visual representation          |
@@ -266,288 +266,325 @@ class EventLogger implements EventSubscriber {
 
 ## Event Types
 
-All events implement the marker interface:
+All game events implement the base interface with sealed permits for type safety:
 
 ```java
-sealed interface Event permits
-    ZoneChangeEvent,
-    DamageEvent,
-    LifeChangeEvent,
-    CounterEvent,
-    TurnEvent,
-    CombatEvent,
-    SpellEvent,
-    AbilityEvent {}
+/// Base interface for all game events.
+/// GameEvent extends the base Event marker and adds game-specific methods.
+public sealed interface GameEvent extends Event
+    permits ZoneChangeEvent, DamageEvent, LifeChangeEvent, CounterEvent, TapEvent {
+
+    /// The player affected by this event (for replacement effect choice).
+    Player affectedPlayer();
+}
 ```
 
 ### Zone Change Events
 
+Zone change events are a sealed hierarchy with specific subtypes for different zone transitions:
+
 ```java
-sealed interface ZoneChangeEvent extends Event {
-    ObjectId objectId();
-    Zone from();
-    Zone to();
-    PlayerId intendedController();
-    Cause cause();
+/// Base interface for all zone change events.
+/// This allows subscribing to either specific events (DrawEvent) or all zone changes.
+public sealed interface ZoneChangeEvent extends GameEvent
+    permits DrawEvent, DiscardEvent, MillEvent, DiesEvent, ExileEvent,
+            EntersBattlefieldEvent, LeavesBattlefieldEvent, ReturnToHandEvent,
+            CastEvent, CounterEvent, PutIntoGraveyardEvent, ShuffleIntoLibraryEvent {
+
+    ZoneType from();
+    ZoneType to();
 }
 
-record EntersBattlefieldEvent(
-    ObjectId objectId,
-    Zone from,
-    PlayerId intendedController,
-    Cause cause
-) implements ZoneChangeEvent {
-    @Override public Zone to() { return Zone.BATTLEFIELD; }
+/// Draw event - single Card (Rule 121.2: cards are drawn one at a time)
+public record DrawEvent(Card card, Player player) implements ZoneChangeEvent {
+    @Override public ZoneType from() { return ZoneType.LIBRARY; }
+    @Override public ZoneType to() { return ZoneType.HAND; }
+    @Override public Player affectedPlayer() { return player; }
 }
 
-record LeavesBattlefieldEvent(
-    ObjectId objectId,
-    Zone to,
-    PlayerId previousController,
-    Cause cause
-) implements ZoneChangeEvent {
-    @Override public Zone from() { return Zone.BATTLEFIELD; }
+/// Mill event - List<Card> (Rule 701.13: cards are milled together as one action)
+public record MillEvent(List<Card> cards, Player player) implements ZoneChangeEvent {
+    @Override public ZoneType from() { return ZoneType.LIBRARY; }
+    @Override public ZoneType to() { return ZoneType.GRAVEYARD; }
+    @Override public Player affectedPlayer() { return player; }
 }
 
-record DiesEvent(
-    ObjectId objectId,
-    PlayerId previousController,
-    Cause cause
-) implements ZoneChangeEvent {
-    @Override public Zone from() { return Zone.BATTLEFIELD; }
-    @Override public Zone to() { return Zone.GRAVEYARD; }
+/// Discard event - Card from hand
+public record DiscardEvent(Card card, Player player, Cause cause) implements ZoneChangeEvent {
+    @Override public ZoneType from() { return ZoneType.HAND; }
+    @Override public ZoneType to() { return ZoneType.GRAVEYARD; }
+    @Override public Player affectedPlayer() { return player; }
 }
 
-record DrawEvent(
-    PlayerId player,
-    ObjectId cardId
+/// Enters battlefield event - Permanent with cause tracking
+public record EntersBattlefieldEvent(
+    Permanent permanent, ZoneType from, EtbCause cause
 ) implements ZoneChangeEvent {
-    @Override public Zone from() { return Zone.LIBRARY; }
-    @Override public Zone to() { return Zone.HAND; }
+    @Override public ZoneType to() { return ZoneType.BATTLEFIELD; }
+    @Override public Player affectedPlayer() { return permanent.controller(); }
+
+    public sealed interface EtbCause {
+        record LandPlayed() implements EtbCause {}
+        record SpellResolved(ObjectId spellId) implements EtbCause {}
+        record AbilityResolved(ObjectId abilityId) implements EtbCause {}
+        record Put() implements EtbCause {}
+    }
 }
 
-record DiscardEvent(
-    PlayerId player,
-    ObjectId cardId,
-    Cause cause
+/// Leaves battlefield event - Permanent leaving to any zone
+public record LeavesBattlefieldEvent(
+    Permanent permanent, ZoneType to, Cause cause
 ) implements ZoneChangeEvent {
-    @Override public Zone from() { return Zone.HAND; }
-    @Override public Zone to() { return Zone.GRAVEYARD; }
+    @Override public ZoneType from() { return ZoneType.BATTLEFIELD; }
+    @Override public Player affectedPlayer() { return permanent.controller(); }
 }
 
-record ExiledEvent(
-    ObjectId objectId,
-    Zone from,
-    PlayerId controller,
-    Cause cause,
-    boolean faceDown
+/// Dies event - Permanent going from battlefield to graveyard
+public record DiesEvent(Permanent permanent, DeathCause cause) implements ZoneChangeEvent {
+    @Override public ZoneType from() { return ZoneType.BATTLEFIELD; }
+    @Override public ZoneType to() { return ZoneType.GRAVEYARD; }
+    @Override public Player affectedPlayer() { return permanent.controller(); }
+
+    public sealed interface DeathCause {
+        record Destroyed() implements DeathCause {}
+        record Sacrificed(Player player) implements DeathCause {}
+        record StateBasedAction() implements DeathCause {}
+    }
+}
+
+/// Exile event - Object going to exile from any zone
+public record ExileEvent(
+    Card card, ZoneType from, Player controller, Cause cause, boolean faceDown
 ) implements ZoneChangeEvent {
-    @Override public Zone to() { return Zone.EXILE; }
+    @Override public ZoneType to() { return ZoneType.EXILE; }
+    @Override public Player affectedPlayer() { return controller; }
+}
+
+/// Return to hand event
+public record ReturnToHandEvent(Card card, ZoneType from, Player owner) implements ZoneChangeEvent {
+    @Override public ZoneType to() { return ZoneType.HAND; }
+    @Override public Player affectedPlayer() { return owner; }
+}
+
+/// Cast event - Card moving to stack
+public record CastEvent(Card card, ZoneType from, Player controller) implements ZoneChangeEvent {
+    @Override public ZoneType to() { return ZoneType.STACK; }
+    @Override public Player affectedPlayer() { return controller; }
+}
+
+/// Counter event - Spell being countered (stack to graveyard)
+public record CounterEvent(Card card, Cause cause) implements ZoneChangeEvent {
+    @Override public ZoneType from() { return ZoneType.STACK; }
+    @Override public ZoneType to() { return ZoneType.GRAVEYARD; }
+    @Override public Player affectedPlayer() { return card.owner(); }
+}
+
+/// Put into graveyard event - Generic graveyard movement
+public record PutIntoGraveyardEvent(Card card, ZoneType from, Cause cause) implements ZoneChangeEvent {
+    @Override public ZoneType to() { return ZoneType.GRAVEYARD; }
+    @Override public Player affectedPlayer() { return card.owner(); }
+}
+
+/// Shuffle into library event
+public record ShuffleIntoLibraryEvent(List<Card> cards, Player owner) implements ZoneChangeEvent {
+    @Override public ZoneType from() { return ZoneType.GRAVEYARD; }  // Most common case
+    @Override public ZoneType to() { return ZoneType.LIBRARY; }
+    @Override public Player affectedPlayer() { return owner; }
 }
 ```
 
 ### Damage Events
 
+Damage events track damage dealt to various targets:
+
 ```java
-sealed interface DamageEvent extends Event {
-    ObjectId source();
-    int amount();
-    boolean isCombatDamage();
-    boolean isDeathtouch();
-}
-
-record DamageToPlayerEvent(
+/// Damage event for damage dealt to any target.
+/// Uses DamageTarget sealed interface to identify the target type.
+public record DamageEvent(
     ObjectId source,
-    PlayerId target,
+    DamageTarget target,
     int amount,
     boolean isCombatDamage,
     boolean isDeathtouch
-) implements DamageEvent {}
-
-record DamageToCreatureEvent(
-    ObjectId source,
-    ObjectId target,
-    int amount,
-    boolean isCombatDamage,
-    boolean isDeathtouch
-) implements DamageEvent {}
-
-record DamageToPlaneswalkerEvent(
-    ObjectId source,
-    ObjectId target,
-    int amount
-) implements DamageEvent {
-    @Override public boolean isCombatDamage() { return false; }
-    @Override public boolean isDeathtouch() { return false; }
+) implements GameEvent {
+    @Override
+    public Player affectedPlayer() {
+        return target.affectedPlayer();
+    }
 }
 
-record DamageToBattleEvent(
-    ObjectId source,
-    ObjectId target,
-    int amount,
-    boolean isCombatDamage
-) implements DamageEvent {
-    @Override public boolean isDeathtouch() { return false; }
+/// Sealed interface for damage targets.
+public sealed interface DamageTarget {
+    Player affectedPlayer();
+
+    record PlayerTarget(Player player) implements DamageTarget {
+        @Override public Player affectedPlayer() { return player; }
+    }
+
+    record CreatureTarget(Permanent creature) implements DamageTarget {
+        @Override public Player affectedPlayer() { return creature.controller(); }
+    }
+
+    record PlaneswalkerTarget(Permanent planeswalker) implements DamageTarget {
+        @Override public Player affectedPlayer() { return planeswalker.controller(); }
+    }
+
+    record BattleTarget(Permanent battle) implements DamageTarget {
+        @Override public Player affectedPlayer() { return battle.controller(); }
+    }
 }
 ```
 
 ### Life Events
 
+Life change events track modifications to player life totals:
+
 ```java
-sealed interface LifeChangeEvent extends Event {
-    PlayerId player();
-    int amount();
-    int newTotal();
-}
-
-record LifeGainEvent(
-    PlayerId player,
-    int amount,
-    int newTotal,
-    Cause cause
-) implements LifeChangeEvent {}
-
-record LifeLossEvent(
-    PlayerId player,
-    int amount,
-    int newTotal,
-    Cause cause
-) implements LifeChangeEvent {}
-
-record LifeSetEvent(
-    PlayerId player,
+/// Life change event - tracks life total changes.
+/// Located in game/ package since life is player state.
+public record LifeChangeEvent(
+    Player player,
+    int amount,         // Positive for gain, negative for loss
     int previousTotal,
-    int newTotal
-) implements LifeChangeEvent {
-    @Override public int amount() { return newTotal - previousTotal; }
+    int newTotal,
+    Cause cause
+) implements GameEvent {
+    @Override
+    public Player affectedPlayer() {
+        return player;
+    }
+
+    public boolean isGain() {
+        return amount > 0;
+    }
+
+    public boolean isLoss() {
+        return amount < 0;
+    }
 }
 ```
 
-### Counter Events
+### Counter Events (Characteristics)
+
+Counter events track counters being added or removed from objects or players.
+Located in `characteristics/` package since counters are object characteristics.
+
+**Note**: This is distinct from `zone/CounterEvent` which represents a spell being countered.
 
 ```java
-sealed interface CounterEvent extends Event {
-    ObjectOrPlayer target();
-    CounterType type();
-    int count();
-}
-
-record CounterAddedEvent(
+/// Counter event for counters being added/removed.
+/// Located in characteristics/ package.
+public record CounterEvent(
     ObjectOrPlayer target,
     CounterType type,
-    int count,
+    int count,              // Positive for add, negative for remove
     Cause cause
-) implements CounterEvent {}
+) implements GameEvent {
+    @Override
+    public Player affectedPlayer() {
+        return target.affectedPlayer();
+    }
 
-record CounterRemovedEvent(
-    ObjectOrPlayer target,
-    CounterType type,
-    int count,
-    Cause cause
-) implements CounterEvent {}
+    public boolean isAddition() {
+        return count > 0;
+    }
 
-record CounterMovedEvent(
-    ObjectOrPlayer from,
-    ObjectOrPlayer to,
-    CounterType type,
-    int count
-) implements CounterEvent {
-    @Override public ObjectOrPlayer target() { return to; }
+    public boolean isRemoval() {
+        return count < 0;
+    }
 }
 
-sealed interface ObjectOrPlayer {
-    record Object(ObjectId id) implements ObjectOrPlayer {}
-    record Player(PlayerId id) implements ObjectOrPlayer {}
+/// Target of counter addition/removal.
+public sealed interface ObjectOrPlayer {
+    Player affectedPlayer();
+
+    record Object(ObjectId id, Player controller) implements ObjectOrPlayer {
+        @Override public Player affectedPlayer() { return controller; }
+    }
+
+    record PlayerTarget(Player player) implements ObjectOrPlayer {
+        @Override public Player affectedPlayer() { return player; }
+    }
 }
 ```
+
+### Tap Events
+
+Tap events track permanents being tapped or untapped:
+
+```java
+/// Tap event for tap/untap state changes.
+/// Located in object/ package since tap status is object state.
+public record TapEvent(
+    Permanent permanent,
+    boolean tapped,     // true = tapping, false = untapping
+    Cause cause
+) implements GameEvent {
+    @Override
+    public Player affectedPlayer() {
+        return permanent.controller();
+    }
+
+    public boolean isTapping() {
+        return tapped;
+    }
+
+    public boolean isUntapping() {
+        return !tapped;
+    }
+}
+```
+
+## Other Event Types
+
+The following events extend the base `Event` interface but are **not** part of `GameEvent`.
+They are used for notification purposes (UI, logging) but don't go through the
+GameEventProcessor's replacement/trigger detection system.
 
 ### Turn/Phase Events
+
+Turn structure events for tracking game flow:
 
 ```java
 sealed interface TurnEvent extends Event {}
 
-record TurnStartedEvent(
-    PlayerId activePlayer,
-    int turnNumber
-) implements TurnEvent {}
-
-record TurnEndedEvent(
-    PlayerId activePlayer,
-    int turnNumber
-) implements TurnEvent {}
-
-record PhaseStartedEvent(Phase phase) implements TurnEvent {}
-record PhaseEndedEvent(Phase phase) implements TurnEvent {}
-record StepStartedEvent(Step step) implements TurnEvent {}
-record StepEndedEvent(Step step) implements TurnEvent {}
+record TurnStartedEvent(Player activePlayer, int turnNumber) implements TurnEvent {}
+record TurnEndedEvent(Player activePlayer, int turnNumber) implements TurnEvent {}
+record PhaseStartedEvent(Phase phase, Player activePlayer) implements TurnEvent {}
+record PhaseEndedEvent(Phase phase, Player activePlayer) implements TurnEvent {}
+record StepStartedEvent(Step step, Player activePlayer) implements TurnEvent {}
+record StepEndedEvent(Step step, Player activePlayer) implements TurnEvent {}
 ```
 
 ### Combat Events
 
+Combat structure events:
+
 ```java
 sealed interface CombatEvent extends Event {}
 
-record AttackerDeclaredEvent(
-    ObjectId attacker,
-    AttackTarget target
-) implements CombatEvent {}
-
-record BlockerDeclaredEvent(
-    ObjectId blocker,
-    ObjectId attacker
-) implements CombatEvent {}
-
-record CreatureBlockedEvent(
-    ObjectId attacker,
-    List<ObjectId> blockers
-) implements CombatEvent {}
-
-record RemovedFromCombatEvent(
-    ObjectId creature
-) implements CombatEvent {}
-
-record CombatDamageDealtEvent(
-    List<DamageEvent> damageEvents
-) implements CombatEvent {}
+record AttackerDeclaredEvent(Permanent attacker, AttackTarget target) implements CombatEvent {}
+record BlockerDeclaredEvent(Permanent blocker, Permanent attacker) implements CombatEvent {}
+record CreatureBlockedEvent(Permanent attacker, List<Permanent> blockers) implements CombatEvent {}
+record RemovedFromCombatEvent(Permanent creature) implements CombatEvent {}
+record CombatDamageDealtEvent(List<DamageEvent> damageEvents) implements CombatEvent {}
 ```
 
 ### Spell/Ability Events
 
+Spell and ability lifecycle events:
+
 ```java
 sealed interface SpellEvent extends Event {}
 
-record SpellCastEvent(
-    ObjectId spell,
-    PlayerId controller,
-    Cause cause  // Normal cast, flashback, etc.
-) implements SpellEvent {}
-
-record SpellResolvedEvent(
-    ObjectId spell
-) implements SpellEvent {}
-
-record SpellCounteredEvent(
-    ObjectId spell,
-    Cause cause
-) implements SpellEvent {}
+record SpellCastEvent(Card spell, Player controller, Cause cause) implements SpellEvent {}
+record SpellResolvedEvent(Card spell) implements SpellEvent {}
 
 sealed interface AbilityEvent extends Event {}
 
-record AbilityActivatedEvent(
-    ObjectId source,
-    Ability ability,
-    PlayerId controller
-) implements AbilityEvent {}
-
-record AbilityTriggeredEvent(
-    ObjectId source,
-    TriggeredAbility ability,
-    Event triggeringEvent
-) implements AbilityEvent {}
-
-record AbilityResolvedEvent(
-    ObjectId abilityOnStack
-) implements AbilityEvent {}
+record AbilityActivatedEvent(ObjectId source, Ability ability, Player controller) implements AbilityEvent {}
+record AbilityTriggeredEvent(ObjectId source, TriggeredAbility ability, GameEvent triggeringEvent) implements AbilityEvent {}
+record AbilityResolvedEvent(ObjectId abilityOnStack) implements AbilityEvent {}
 ```
 
 ## Cause Tracking
@@ -591,48 +628,53 @@ sealed interface Cause {
 All events are immutable records. When a replacement effect modifies an event, it creates a new event:
 
 ```java
-record EntersBattlefieldEvent(
-    ObjectId objectId,
-    Zone from,
-    PlayerId intendedController,
-    Cause cause
+public record EntersBattlefieldEvent(
+    Permanent permanent, ZoneType from, EtbCause cause
 ) implements ZoneChangeEvent {
 
-    /** Create modified copy with different controller */
-    public EntersBattlefieldEvent withController(PlayerId newController) {
-        return new EntersBattlefieldEvent(objectId, from, newController, cause);
+    /// Create modified copy with different controller.
+    /// Used by control-changing replacement effects like Gather Specimens.
+    public EntersBattlefieldEvent withController(Player newController) {
+        return new EntersBattlefieldEvent(
+            permanent.withController(newController), from, cause);
     }
 
-    /** Create modified copy with different cause */
-    public EntersBattlefieldEvent withCause(Cause newCause) {
-        return new EntersBattlefieldEvent(objectId, from, intendedController, newCause);
+    /// Create modified copy with different cause.
+    public EntersBattlefieldEvent withCause(EtbCause newCause) {
+        return new EntersBattlefieldEvent(permanent, from, newCause);
     }
 }
 ```
 
 ## Last Known Information
 
-Events capture enough information for triggers to use "last known information":
+Events capture enough information for triggers to use "last known information".
+LKI is recorded by the `ZoneChangeResolver` before zone changes occur:
 
 ```java
-interface LastKnownInformation {
-    /** Store LKI when an object changes zones */
-    void store(ObjectId id, ObjectSnapshot snapshot);
+public interface LastKnownInformation {
+    /// Record a snapshot of an object before it changes zones.
+    void record(ObjectSnapshot snapshot);
 
-    /** Get LKI for an object (may have moved/died) */
-    ObjectSnapshot get(ObjectId id);
+    /// Get the last known info for an object (may have moved/died).
+    Optional<ObjectSnapshot> get(ObjectId id);
 }
 
-record ObjectSnapshot(
+public record ObjectSnapshot(
     ObjectId id,
-    Zone zone,
-    PlayerId owner,
-    PlayerId controller,
+    ZoneType zone,
+    Player owner,
+    Player controller,
     Characteristics characteristics,
     ObjectStatus status,
     Counters counters,
     int markedDamage
-) {}
+) {
+    /// Create snapshot from an event and game state.
+    public static ObjectSnapshot of(ZoneChangeEvent event, GameState state) {
+        // Implementation captures current state before zone change
+    }
+}
 ```
 
 ## Related Systems

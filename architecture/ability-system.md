@@ -129,7 +129,7 @@ These are views/filters on the four main types, not separate types themselves:
 |-----------|---------------|---------|
 | `AbilityManager` | Routes ability operations to correct handler | Stack system, Action processor |
 | `ActivatedAbilityHandler` | Validates legality, calculates cost, creates stack object | `AbilityManager` |
-| `TriggeredAbilityHandler` | Matches events to triggers, creates instances | `GameActionProcessor` |
+| `TriggeredAbilityHandler` | Matches events to triggers, creates instances | `GameEventProcessor` |
 | `StaticAbilityScanner` | Scans permanents for static abilities, registers effects | Zone changes |
 | `TriggerRegistry` | Tracks all active triggered abilities by source | `TriggeredAbilityHandler` |
 
@@ -223,7 +223,7 @@ class ActivatedAbilityHandler {
 
 ### How Are Triggered Abilities Detected?
 
-The `GameActionProcessor` calls `TriggerDetector` after every event:
+The `GameEventProcessor` calls `TriggerDetector` after every event:
 
 ```java
 class TriggerDetector {

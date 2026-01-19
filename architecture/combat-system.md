@@ -30,7 +30,7 @@ The combat system manages the combat phase, including attack/block declarations,
 │                                               │               │
 │                                               ▼               │
 │                                       ┌─────────────────┐     │
-│                                       │ GameAction      │     │
+│                                       │ GameEvent       │     │
 │                                       │ Processor       │     │
 │                                       │                 │     │
 │                                       │ Processes       │     │
@@ -55,7 +55,7 @@ class CombatManager {
     private final AttackerDeclarationHandler attackHandler;
     private final BlockerDeclarationHandler blockHandler;
     private final DamageCalculator damageCalculator;
-    private final GameActionProcessor processor;
+    private final GameEventProcessor processor;
 
     /** Called at start of combat phase */
     void beginCombat(GameState gameState) {
@@ -171,7 +171,7 @@ class AttackRestrictionRegistry {
 | System | Integration Point | Description |
 |--------|------------------|-------------|
 | **Game Loop** | Phase transitions | GameLoop calls CombatManager for each step |
-| **Action Processing** | Damage events | All damage goes through GameActionProcessor |
+| **Action Processing** | Damage events | All damage goes through GameEventProcessor |
 | **Layer System** | P/T queries | DamageCalculator uses calculated P/T |
 | **Ability System** | Keyword checks | Vigilance, flying, trample affect combat |
 | **State-Based Actions** | Lethal damage | SBAs check damage after combat damage step |

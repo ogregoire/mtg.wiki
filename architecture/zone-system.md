@@ -313,7 +313,7 @@ public non-sealed interface CommandZone extends Zone<GameObject> {
 
 ## Future: Zone Change Orchestration
 
-Zone changes will be orchestrated by `GameActionProcessor` (not yet implemented):
+Zone changes will be orchestrated by `GameEventProcessor` (not yet implemented):
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
@@ -326,7 +326,7 @@ Zone changes will be orchestrated by `GameActionProcessor` (not yet implemented)
 │                              │ "move object to zone"          │
 │                              ▼                                │
 │  ┌─────────────────────────────────────────────────────────┐  │
-│  │                GameActionProcessor                      │  │
+│  │                GameEventProcessor                       │  │
 │  │           (Single entry point for zone moves)           │  │
 │  └───────────────────────────┬─────────────────────────────┘  │
 │                              │                                │
@@ -352,7 +352,7 @@ Zone changes will be orchestrated by `GameActionProcessor` (not yet implemented)
 │  2. Calls processor.destroy(creatureId, cause)                │
 │     │                                                         │
 │     ▼                                                         │
-│  3. GameActionProcessor checks replacement effects            │
+│  3. GameEventProcessor checks replacement effects            │
 │     ("If ~ would die, exile it instead")                      │
 │     │                                                         │
 │     ▼                                                         │

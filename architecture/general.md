@@ -6,9 +6,9 @@ This document provides an overview of the MTG rules engine architecture, describ
 
 ### 1. Action Processing Architecture
 
-The engine is built around a **GameActionProcessor** that orchestrates all game state changes. This is distinct from the **EventBus**, which is a simple pub/sub notification mechanism.
+The engine is built around a **GameEventProcessor** that orchestrates all game state changes. This is distinct from the **EventBus**, which is a simple pub/sub notification mechanism.
 
-- **GameActionProcessor**: Handles replacement effects, resolves state changes, detects triggers
+- **GameEventProcessor**: Handles replacement effects, resolves state changes, detects triggers
 - **EventBus**: Notifies observers (UI, history, logging) after events are finalized
 
 This separation enables:
@@ -51,7 +51,7 @@ The architecture must support MTG's golden rules:
                               │
                               ▼
 ┌───────────────────────────────────────────────────────────────┐
-│                    GameActionProcessor                        │
+│                    GameEventProcessor                        │
 │                (Orchestrates all state changes)               │
 │                                                               │
 │  ┌───────────┐  ┌───────────┐  ┌─────────┐  ┌─────────────┐  │
@@ -83,8 +83,11 @@ The architecture must support MTG's golden rules:
 
 | System | Document | Rules | Description |
 |--------|----------|-------|-------------|
-| Action Processing | [action-processing.md](action-processing.md) | - | Orchestrates replacement, resolution, triggers |
+| Action Processing | [action-processing.md](action-processing.md) | 614-616 | Orchestrates replacement, resolution, triggers |
 | Event System | [event-system.md](event-system.md) | - | Event types and pub/sub notification |
+| Replacement Effects | [action-processing.md](action-processing.md#replacement-system) | 614-616 | Modify events before they occur |
+| Trigger System | [action-processing.md](action-processing.md#trigger-system) | 603 | Detect and queue triggered abilities |
+| Event Resolvers | [action-processing.md](action-processing.md#event-resolvers) | - | Type-specific state mutation logic |
 | Game Loop | [game-loop.md](game-loop.md) | 500-514 | Turn structure, phases, steps, priority |
 | Object System | [object-system.md](object-system.md) | 108-110, 200-213 | Cards, permanents, spells, tokens |
 | Zone System | [zone-system.md](zone-system.md) | 400-408 | Library, hand, battlefield, etc. |
@@ -97,7 +100,7 @@ The architecture must support MTG's golden rules:
 
 ## Action Processing Flow
 
-Every game state change is processed by the **GameActionProcessor** (not the EventBus):
+Every game state change is processed by the **GameEventProcessor** (not the EventBus):
 
 ```
 Action Initiated (e.g., PlayLandAction)
@@ -105,7 +108,7 @@ Action Initiated (e.g., PlayLandAction)
 Create proposed Event
        ↓
 ┌──────────────────────────────────────────────────────────────────┐
-│                    GameActionProcessor                            │
+│                    GameEventProcessor                            │
 ├──────────────────────────────────────────────────────────────────┤
 │                                                                   │
 │  ┌──────────────────┐                                            │
@@ -132,7 +135,7 @@ Create proposed Event
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-**Key distinction**: The GameActionProcessor orchestrates the MTG-specific logic (replacement, resolution, triggers). The EventBus is just a simple pub/sub mechanism for notifying observers of finalized events.
+**Key distinction**: The GameEventProcessor orchestrates the MTG-specific logic (replacement, resolution, triggers). The EventBus is just a simple pub/sub mechanism for notifying observers of finalized events.
 
 ## Priority and Action Flow
 
@@ -310,21 +313,30 @@ Many simultaneous choices follow **Active Player, Nonactive Player** order:
 ```
 mtg-engine/
 ├── src/main/java/be/imgn/mtg/engine/
-│   ├── action/         # GameActionProcessor, replacement registry
-│   ├── game/           # Game, Player, Turn management
-│   ├── object/         # GameObject hierarchy
-│   ├── zone/           # Zone management
-│   ├── stack/          # Stack and resolution
-│   ├── combat/         # Combat system
-│   ├── ability/        # Ability types and parsing
-│   ├── effect/         # Effects (continuous, one-shot)
-│   ├── cost/           # Cost calculation and payment
-│   ├── layer/          # Layer system for continuous effects
-│   ├── sba/            # State-based actions
-│   ├── trigger/        # Trigger detection and queue
-│   ├── event/          # Event types and EventBus (pub/sub)
-│   ├── characteristics/ # Colors, types, etc.
-│   └── util/           # Utilities
+│   ├── event/               # GameEvent base, EventBus, GameEventProcessor
+│   │   └── internal/        # DefaultEventBus, DefaultGameEventProcessor, EventModule
+│   ├── replacement/         # Replacement effects
+│   │   └── internal/        # DefaultReplacementEffectRegistry, ReplacementModule
+│   ├── trigger/             # Trigger detection and queue
+│   │   └── internal/        # DefaultTriggerDetector, DefaultTriggerQueue, TriggerModule
+│   ├── resolver/            # Event resolvers
+│   │   └── internal/        # ZoneChangeResolver, DamageResolver, etc.
+│   ├── zone/                # Zone management + ZoneChangeEvent types
+│   │   └── internal/        # Zone implementations
+│   ├── game/                # Game, Player, LifeChangeEvent
+│   │   └── internal/        # Player implementations
+│   ├── object/              # GameObject hierarchy, TapEvent
+│   ├── characteristics/     # Colors, types, CounterEvent
+│   ├── combat/              # Combat system, DamageEvent
+│   ├── stack/               # Stack and resolution
+│   ├── ability/             # Ability types and parsing
+│   ├── effect/              # Effects (continuous, one-shot)
+│   ├── cost/                # Cost calculation and payment
+│   ├── layer/               # Layer system for continuous effects
+│   ├── sba/                 # State-based actions
+│   ├── state/               # GameState management
+│   │   └── internal/        # LastKnownInformation, GameStateModule
+│   └── util/                # Utilities
 ```
 
 ## References

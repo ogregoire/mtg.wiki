@@ -58,7 +58,7 @@ Continuous effects come from **static abilities** on permanents (and some spells
 │  Permanent enters battlefield                                 │
 │           │                                                   │
 │           ▼                                                   │
-│  GameActionProcessor resolves ETB event                       │
+│  GameEventProcessor resolves ETB event                       │
 │           │                                                   │
 │           ▼                                                   │
 │  StaticAbilityScanner scans permanent's abilities             │

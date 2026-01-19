@@ -50,6 +50,7 @@ The engine uses Guice for dependency injection:
 
 ## Documentation
 
+- [Architecture Overview](architecture/general.md) - System design and how components interact
 - [Game Objects](Game-Objects)
 - [Events](Events)
 - [Formats](Formats)

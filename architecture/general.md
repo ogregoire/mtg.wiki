@@ -88,7 +88,7 @@ The architecture must support MTG's golden rules:
 | Replacement Effects | [action-processing.md](action-processing.md#replacement-system) | 614-616 | Modify events before they occur |
 | Trigger System | [action-processing.md](action-processing.md#trigger-system) | 603 | Detect and queue triggered abilities |
 | Event Resolvers | [action-processing.md](action-processing.md#event-resolvers) | - | Type-specific state mutation logic |
-| Game Loop | [game-loop.md](game-loop.md) | 500-514 | Turn structure, phases, steps, priority |
+| Turn Tracker | [turn-tracker.md](turn-tracker.md) | 500-514, 117, 703-704, 103-104 | Turn structure, phases, steps, priority |
 | Object System | [object-system.md](object-system.md) | 108-110, 200-213 | Cards, permanents, spells, tokens |
 | Zone System | [zone-system.md](zone-system.md) | 400-408 | Library, hand, battlefield, etc. |
 | Stack System | [stack-system.md](stack-system.md) | 405, 601-608 | Spells, abilities, resolution |

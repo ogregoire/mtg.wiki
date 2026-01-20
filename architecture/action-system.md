@@ -628,7 +628,7 @@ be.imgn.mtg.engine/
 
 ## Related Systems
 
-- [Game Loop](game-loop.md) - When actions are taken and turn-based actions execute
+- [Turn Tracker](turn-tracker.md) - When actions are taken and turn-based actions execute
 - [Stack System](stack-system.md) - Spells and abilities placed by actions
 - [Ability System](ability-system.md) - Activated abilities as actions
 - [Action Processing](action-processing.md) - How GameEvents are processed

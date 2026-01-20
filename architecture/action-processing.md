@@ -529,6 +529,6 @@ The key insight: **game logic** (replacement, resolution, triggers) is separate 
 ## Related Systems
 
 - [Event System](event-system.md) - Event types and the EventBus
-- [Game Loop](game-loop.md) - How actions flow through the game
+- [Turn Tracker](turn-tracker.md) - How actions flow through the game
 - [State-Based Actions](state-based-actions.md) - SBAs use the action processor
 - [Ability System](ability-system.md) - Triggered abilities and replacement effects

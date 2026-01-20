@@ -614,7 +614,7 @@ interface XValueDetermination {
 
 ## Related Systems
 
-- [Game Loop](game-loop.md) - Priority and resolution timing
+- [Turn Tracker](turn-tracker.md) - Priority and resolution timing
 - [Cost System](cost-system.md) - Cost calculation and payment
 - [Event System](event-system.md) - Spell cast and resolve events
 - [Ability System](ability-system.md) - Ability types and activation

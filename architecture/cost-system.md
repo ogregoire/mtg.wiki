@@ -738,4 +738,4 @@ interface PartialPayment {
 - [Stack System](stack-system.md) - Cost payment during casting
 - [Ability System](ability-system.md) - Activation costs
 - [Event System](event-system.md) - Payment events
-- [Game Loop](game-loop.md) - Mana abilities timing
+- [Turn Tracker](turn-tracker.md) - Mana abilities timing

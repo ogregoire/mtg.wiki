@@ -702,7 +702,7 @@ interface BandingSupport {
 
 ## Related Systems
 
-- [Game Loop](game-loop.md) - Combat phase timing
+- [Turn Tracker](turn-tracker.md) - Combat phase timing
 - [Event System](event-system.md) - Combat events and triggers
 - [Layer System](layer-system.md) - P/T calculation for damage
 - [State-Based Actions](state-based-actions.md) - Lethal damage, deathtouch

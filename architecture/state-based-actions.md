@@ -580,7 +580,7 @@ These triggers are detected by `TriggerDetector`, added to the `TriggerQueue`, a
 
 ## Related Systems
 
-- [Game Loop](game-loop.md) - When SBAs are checked
+- [Turn Tracker](turn-tracker.md) - When SBAs are checked
 - [Event System](event-system.md) - Events from SBA results
 - [Layer System](layer-system.md) - Characteristic calculation for SBA checks
 - [Combat System](combat-system.md) - Lethal damage during combat

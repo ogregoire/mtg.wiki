@@ -134,52 +134,32 @@ public sealed interface PlayerAction {
 
 ### Action Types
 
+The actual implementation uses inner records within the sealed interface:
+
 ```java
-/// Cast a spell from hand (or other zone with permission).
-public record CastSpellAction(
-    Player player,
-    ObjectId card,
-    ZoneType from,
-    Optional<AlternativeCost> alternativeCost,
-    List<AdditionalCost> additionalCosts
-) implements PlayerAction {
-    @Override public boolean usesStack() { return true; }
-}
+/// Sealed interface for player actions.
+/// Located in be.imgn.mtg.engine.turn package.
+public sealed interface PlayerAction {
 
-/// Activate an activated ability.
-public record ActivateAbilityAction(
-    Player player,
-    ObjectId source,
-    ActivatedAbility ability
-) implements PlayerAction {
-    @Override public boolean usesStack() { return !ability.isManaAbility(); }
-}
+    /// The player taking the action.
+    Player player();
 
-/// Pass priority to the next player.
-public record PassPriorityAction(
-    Player player
-) implements PlayerAction {
-    @Override public boolean usesStack() { return false; }
-}
+    /// Pass priority to the next player.
+    record Pass(Player player) implements PlayerAction {}
 
-/// Play a land (special action, doesn't use stack).
-public record PlayLandAction(
-    Player player,
-    ObjectId card
-) implements PlayerAction {
-    @Override public boolean usesStack() { return false; }
-}
+    /// Cast a spell from hand (or other zone with permission).
+    record CastSpell(Player player, ObjectId cardId) implements PlayerAction {}
 
-/// Take a special action (morph face-up, suspend, etc.).
-public record TakeSpecialAction(
-    Player player,
-    SpecialActionType type,
-    ObjectId target
-) implements PlayerAction {
-    @Override public boolean usesStack() { return false; }
-    @Override public boolean requiresPriority() {
-        return type.requiresPriority();
-    }
+    /// Activate an activated ability.
+    record ActivateAbility(Player player, ObjectId sourceId, int abilityIndex)
+        implements PlayerAction {}
+
+    /// Play a land (special action, doesn't use stack).
+    record PlayLand(Player player, ObjectId cardId) implements PlayerAction {}
+
+    /// Take a special action (morph face-up, suspend, etc.).
+    record SpecialAction(Player player, SpecialActionType type, ObjectId targetId)
+        implements PlayerAction {}
 }
 ```
 
@@ -232,21 +212,29 @@ public sealed interface ExecutionResult {
     record Illegal(String reason) implements ExecutionResult {}
 }
 
-class ActionExecutorImpl implements ActionExecutor {
-    private final SpellCastingProcess spellCasting;
-    private final AbilityActivationProcess abilityActivation;
+class DefaultActionExecutor implements ActionExecutor {
+    private final PrioritySystem prioritySystem;
     private final SpecialActionHandler specialActions;
-    private final GameEventProcessor eventProcessor;
 
     @Override
     public ExecutionResult execute(PlayerAction action, GameState state) {
-        return switch (action) {
-            case CastSpellAction cast -> spellCasting.cast(cast, state);
-            case ActivateAbilityAction activate -> abilityActivation.activate(activate, state);
-            case PlayLandAction playLand -> specialActions.playLand(playLand, state);
-            case TakeSpecialAction special -> specialActions.execute(special, state);
-            case PassPriorityAction pass -> ExecutionResult.Success(List.of());
+        var result = switch (action) {
+            case PlayerAction.Pass pass -> {
+                prioritySystem.pass(pass.player());
+                yield new ExecutionResult.Success(List.of());
+            }
+            case PlayerAction.PlayLand playLand -> specialActions.playLand(playLand, state);
+            case PlayerAction.SpecialAction special -> specialActions.execute(special, state);
+            case PlayerAction.CastSpell cast ->
+                throw new UnsupportedOperationException("CastSpell not yet implemented");
+            case PlayerAction.ActivateAbility activate ->
+                throw new UnsupportedOperationException("ActivateAbility not yet implemented");
         };
+        // Reset priority on any non-Pass action that succeeds
+        if (!(action instanceof PlayerAction.Pass) && result instanceof ExecutionResult.Success) {
+            prioritySystem.reset();
+        }
+        return result;
     }
 }
 ```
@@ -294,48 +282,37 @@ public enum SpecialActionType {
 public interface SpecialActionHandler {
 
     /// Play a land (Rule 116.2a).
-    ExecutionResult playLand(PlayLandAction action, GameState state);
+    ExecutionResult playLand(PlayerAction.PlayLand action, GameState state);
 
     /// Execute a special action.
-    ExecutionResult execute(TakeSpecialAction action, GameState state);
+    ExecutionResult execute(PlayerAction.SpecialAction action, GameState state);
 }
 
-class SpecialActionHandlerImpl implements SpecialActionHandler {
-    private final GameEventProcessor processor;
+class DefaultSpecialActionHandler implements SpecialActionHandler {
+    // Injected dependencies
 
     @Override
-    public ExecutionResult playLand(PlayLandAction action, GameState state) {
-        // Validate: player has land drop remaining
-        if (!state.canPlayLand(action.player())) {
-            return new ExecutionResult.Illegal("No land drops remaining");
-        }
-
-        // Create the ETB event (land enters battlefield)
-        var card = state.getCard(action.card());
-        var event = new EntersBattlefieldEvent(
-            card.asPermanent(action.player()),
-            ZoneType.HAND,
-            new EtbCause.LandPlayed()
-        );
-
-        // Process through event processor (replacement, triggers, etc.)
-        processor.process(event);
-
-        // Record land drop used
-        state.recordLandPlayed(action.player());
-
-        return new ExecutionResult.Success(List.of(event));
+    public ExecutionResult playLand(PlayerAction.PlayLand action, GameState state) {
+        // Validate: player has land drop remaining (full validation in DefaultActionValidator)
+        // Move card from hand to battlefield
+        // Track land drop used
+        // Note: Detailed implementation omitted - see actual code
+        return new ExecutionResult.Success(List.of());
     }
 
     @Override
-    public ExecutionResult execute(TakeSpecialAction action, GameState state) {
+    public ExecutionResult execute(PlayerAction.SpecialAction action, GameState state) {
         return switch (action.type()) {
             case TURN_FACE_UP -> turnFaceUp(action, state);
             case SUSPEND -> suspend(action, state);
             case COMPANION -> companion(action, state);
-            // ... etc
+            case FORETELL -> foretell(action, state);
+            default -> throw new UnsupportedOperationException(
+                "Special action not yet implemented: " + action.type());
         };
     }
+
+    // Individual special action handlers...
 }
 ```
 
@@ -390,23 +367,26 @@ public interface TurnBasedActionRegistry {
     void executeAll(TurnBasedTiming timing, GameState state, GameEventProcessor processor);
 }
 
-class TurnBasedActionRegistryImpl implements TurnBasedActionRegistry {
-    private final Map<TurnBasedTiming, List<TurnBasedAction>> actions;
+class DefaultTurnBasedActionRegistry implements TurnBasedActionRegistry {
+    private final Map<TurnBasedTiming, List<TurnBasedAction>> actionsByTiming;
 
-    public TurnBasedActionRegistryImpl() {
-        this.actions = Map.of(
-            UNTAP_STEP_PHASING, List.of(new PhasingAction()),
-            UNTAP_STEP_UNTAP, List.of(new UntapAction()),
-            DRAW_STEP_DRAW, List.of(new DrawForTurnAction()),
-            MAIN_PHASE_SAGA, List.of(new SagaLoreCounterAction()),
-            CLEANUP_DISCARD, List.of(new DiscardToHandSizeAction()),
-            CLEANUP_REMOVE_DAMAGE, List.of(new RemoveDamageAction(), new EndUntilEOTAction())
-        );
+    public DefaultTurnBasedActionRegistry(List<TurnBasedAction> actions) {
+        // Group actions by timing using EnumMap for efficiency
+        this.actionsByTiming = new EnumMap<>(TurnBasedTiming.class);
+        for (var action : actions) {
+            actionsByTiming.computeIfAbsent(action.timing(), k -> new ArrayList<>())
+                .add(action);
+        }
+    }
+
+    @Override
+    public List<TurnBasedAction> getActionsFor(TurnBasedTiming timing) {
+        return List.copyOf(actionsByTiming.getOrDefault(timing, List.of()));
     }
 
     @Override
     public void executeAll(TurnBasedTiming timing, GameState state, GameEventProcessor processor) {
-        for (var action : actions.getOrDefault(timing, List.of())) {
+        for (var action : getActionsFor(timing)) {
             action.execute(state, processor);
         }
     }
@@ -481,7 +461,7 @@ class DiscardToHandSizeAction implements TurnBasedAction {
         var maxHandSize = state.maxHandSize(activePlayer);
 
         if (handSize > maxHandSize) {
-            int toDiscard = handSize - maxHandSize;
+            var toDiscard = handSize - maxHandSize;
             // Player chooses which cards to discard
             var chosen = state.playerChoosesCards(
                 activePlayer,
@@ -584,32 +564,43 @@ Current package organization:
 
 ```
 be.imgn.mtg.engine/
-├── action/                            # Player actions (to be implemented)
-│   ├── PlayerAction.java              # Sealed interface for player actions
-│   ├── ActionValidator.java           # Validates action legality
-│   ├── ActionExecutor.java            # Executes validated actions
-│   ├── SpecialActionHandler.java      # Handles Rule 116 special actions
+├── action/                            # Action system (Rule 116, 703)
+│   ├── ActionExecutor.java            # Interface: Executes validated actions
+│   ├── ActionValidator.java           # Interface: Validates action legality
+│   ├── ExecutionResult.java           # Sealed result of execution
+│   ├── IllegalActionType.java         # Enum: Reasons an action is illegal
+│   ├── SpecialActionHandler.java      # Interface: Handles Rule 116 special actions
+│   ├── SpecialActionType.java         # Enum: Special action types (Rule 116)
 │   ├── TurnBasedAction.java           # Interface for turn-based actions
-│   ├── TurnBasedActionRegistry.java   # Registry of turn-based actions
+│   ├── TurnBasedActionRegistry.java   # Interface: Registry of turn-based actions
+│   ├── TurnBasedTiming.java           # Enum: When turn-based actions occur
+│   ├── ValidationResult.java          # Sealed result of validation
 │   └── internal/
 │       ├── ActionModule.java          # Guice bindings
-│       ├── ActionValidatorImpl.java
-│       ├── ActionExecutorImpl.java
-│       ├── SpecialActionHandlerImpl.java
+│       ├── DefaultActionExecutor.java # Dispatches actions to handlers
+│       ├── DefaultActionValidator.java# Validates timing and priority
+│       ├── DefaultSpecialActionHandler.java
+│       ├── DefaultTurnBasedActionRegistry.java
 │       └── turnbased/                 # Turn-based action implementations
-│           ├── UntapAction.java
-│           ├── DrawForTurnAction.java
-│           ├── DiscardToHandSizeAction.java
-│           └── ...
+│           ├── DayNightAction.java    # Rule 502.2
+│           ├── DiscardToHandSizeAction.java  # Rule 514.1
+│           ├── DrawForTurnAction.java # Rule 504.1
+│           ├── EndDurationEffectsAction.java # Rule 514.2
+│           ├── PhasingAction.java     # Rule 502.1, 702.26
+│           ├── RemoveDamageAction.java# Rule 514.2
+│           └── UntapAction.java       # Rule 502.3
+├── turn/
+│   ├── PlayerAction.java              # Sealed interface for player actions
+│   │   ├── Pass                       # Pass priority
+│   │   ├── PlayLand                   # Play a land (special action)
+│   │   ├── CastSpell                  # Cast a spell
+│   │   ├── ActivateAbility            # Activate an ability
+│   │   └── SpecialAction              # Other special actions
+│   └── ...
 ├── event/
 │   ├── GameEvent.java                 # Sealed interface for game events
 │   ├── GameEventProcessor.java        # Central event processing orchestrator
-│   ├── ReplacementResult.java         # Sealed result types for replacements
-│   ├── EventBus.java                  # Pub/sub notification
-│   └── internal/
-│       ├── DefaultGameEventProcessor.java
-│       ├── DefaultEventBus.java
-│       └── EventModule.java           # Guice bindings
+│   └── ...
 └── ...
 ```
 

@@ -407,7 +407,7 @@ sealed interface ValueExpression {
     ) implements ValueExpression {
         @Override
         public int evaluate(ResolutionContext ctx) {
-            int l = left.evaluate(ctx);
+            var l = left.evaluate(ctx);
             int r = right.evaluate(ctx);
             return switch (op) {
                 case ADD -> l + r;

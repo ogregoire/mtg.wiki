@@ -1180,7 +1180,7 @@ class RangeOfInfluence {
         result.add(player);
 
         var current = player;
-        for (int i = 0; i < range; i++) {
+        for (var i = 0; i < range; i++) {
             current = state.nextPlayerInTurnOrder(current);
             if (current.equals(player)) break;
             result.add(current);
@@ -1321,7 +1321,7 @@ class TurnTracker {
 
     private void runCleanupStepLoop(CleanupStep step, GameState state) {
         // 514.3a: Cleanup may loop if SBAs/triggers occur
-        boolean firstIteration = true;
+        var firstIteration = true;
 
         while (true) {
             if (!firstIteration) {

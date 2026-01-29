@@ -549,7 +549,7 @@ class StandardDamageAssignmentValidator implements DamageAssignmentValidator {
     public boolean isLegal(ObjectId attacker, Map<ObjectId, Integer> assignment, GameState state) {
         var blocker = state.combat().getAttacker(attacker).orElseThrow().blockers();
 
-        int runningTotal = 0;
+        var runningTotal = 0;
         for (int i = 0; i < blockers.size(); i++) {
             var blockerId = blockers.get(i);
             int assigned = assignment.getOrDefault(blockerId, 0);

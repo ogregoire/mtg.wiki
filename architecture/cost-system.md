@@ -281,7 +281,7 @@ class CostCalculator {
         var modifiers = registry.findApplicable(card, player, state);
 
         // 5. Apply increases
-        ManaCost current = base;
+        var current = base;
         for (var mod : modifiers) {
             if (mod.type() == CostModifierType.INCREASE) {
                 current = current.plus(mod.additionalCost(current, context));

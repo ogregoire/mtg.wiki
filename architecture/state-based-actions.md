@@ -374,7 +374,7 @@ record CounterCancellation() implements SBA {
     void apply(Permanent permanent, GameState state) {
         int plus = permanent.counters().count(CounterType.PLUS_ONE_PLUS_ONE);
         int minus = permanent.counters().count(CounterType.MINUS_ONE_MINUS_ONE);
-        int toRemove = Math.min(plus, minus);
+        var toRemove = Math.min(plus, minus);
         state.removeCounters(permanent.id(), CounterType.PLUS_ONE_PLUS_ONE, toRemove);
         state.removeCounters(permanent.id(), CounterType.MINUS_ONE_MINUS_ONE, toRemove);
     }

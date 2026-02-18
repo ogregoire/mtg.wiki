@@ -13,7 +13,7 @@ The game state is the **single, comprehensive entry point** for reading and muta
 
 The current `GameState` interface is a zone aggregator. It delegates to `Player` for life/zones and to `Permanent` for status. This leads to:
 
-- **No central object store**: Game objects are scattered across zones. `findObject(ObjectId)` does a linear scan through every zone. There is no index mapping an `ObjectId` to its object or its location. The game state does not know about all objects — it only knows about zones, and zones only know about their own contents.
+- **No central object store**: Game objects are scattered across zones. `findZone(GameObject)` does a linear scan through every zone. There is no index mapping a `GameObject` to its location. The game state does not know about all objects — it only knows about zones, and zones only know about their own contents.
 - **Fragmented access**: Player data (life, poison, energy) lives on `Player`, not on `GameState`. To check a player's life, you need `gameState.players().get(0).lifeTotal()` rather than a direct query.
 - **No continuous effects access**: There is no way to ask the game state "what continuous effects are active?" — this data lives in a separate registry with no link from the game state.
 - **No zone-change operations**: To move a permanent to the graveyard, you must interact with individual zone objects. The game state cannot orchestrate zone moves.
@@ -99,7 +99,7 @@ public interface GameState {
 }
 ```
 
-Note: `findObject(ObjectId)` and `findZone(ObjectId)` are removed from `GameState`. They move to `ObjectRegistry` where they are O(1) lookups instead of linear scans.
+Note: `findZone(GameObject)` is removed from `GameState`. It moves to `ObjectRegistry` where it is an O(1) lookup instead of a linear scan.
 
 ### Object Registry
 
@@ -110,14 +110,11 @@ public interface ObjectRegistry {
 
     // --- Lookup ---
 
-    /// Find an object by ID. O(1).
-    Optional<GameObject> findById(ObjectId id);
-
     /// Find which zone an object is in. O(1).
-    Optional<ZoneType> findZone(ObjectId id);
+    Optional<ZoneType> findZone(GameObject object);
 
     /// Find which zone an object is in, returning the zone instance. O(1).
-    Optional<Zone<?>> findZoneInstance(ObjectId id);
+    Optional<Zone<?>> findZoneInstance(GameObject object);
 
     // --- Registration ---
 
@@ -125,10 +122,10 @@ public interface ObjectRegistry {
     void register(GameObject object, ZoneType zone);
 
     /// Update an object's zone location (called during zone changes).
-    void updateZone(ObjectId id, ZoneType newZone);
+    void updateZone(GameObject object, ZoneType newZone);
 
     /// Remove an object entirely (e.g., token ceasing to exist).
-    void remove(ObjectId id);
+    void remove(GameObject object);
 
     // --- Queries ---
 
@@ -148,14 +145,13 @@ public interface ObjectRegistry {
 
 #### How it works
 
-The registry maintains two maps:
+The registry maintains an identity-based collection of `LocatedObject` records, each pairing a `GameObject` with its current `Zone<?>`. Lookups use reference identity (`==`), matching the semantics of `Zone.contains()`.
 
 ```
-objectsById:  Map<ObjectId, GameObject>    — every object in the game
-zoneIndex:    Map<ObjectId, ZoneType>      — which zone each object is in
+objects: List<LocatedObject>    — every object in the game with its zone
 ```
 
-When a card is created at game start, it is registered in the registry with zone `LIBRARY`. When a permanent enters the battlefield, the registry's zone index is updated from the source zone to `BATTLEFIELD`. When a token ceases to exist, it is removed from the registry entirely.
+When a card is created at game start, it is registered in the registry with its library zone. When a permanent enters the battlefield, the registry's entry is updated from the source zone to the battlefield. When a token ceases to exist, it is removed from the registry entirely.
 
 #### Relationship to zones
 
@@ -163,17 +159,16 @@ Zones and the registry are kept in sync. The registry is the authority for "does
 
 ```
 ObjectRegistry (source of truth)
-├── objectsById: {id1: Card, id2: Permanent, id3: Spell, ...}
-└── zoneIndex:   {id1: LIBRARY, id2: BATTLEFIELD, id3: STACK, ...}
+└── objects: [LocatedObject(card1, library), LocatedObject(permanent2, battlefield), ...]
 
 Zones (structural views)
-├── Library    → ordered list of ObjectIds (top to bottom)
-├── Hand       → set of ObjectIds
-├── Battlefield → set of ObjectIds (with controller index)
-├── Graveyard  → ordered list of ObjectIds (top to bottom)
-├── Stack      → LIFO list of ObjectIds
-├── Exile      → set of ObjectIds (with face-down tracking)
-└── CommandZone → set of ObjectIds
+├── Library    → ordered list of Cards (top to bottom)
+├── Hand       → set of Cards
+├── Battlefield → set of Permanents (with controller index)
+├── Graveyard  → ordered list of Cards (top to bottom)
+├── Stack      → LIFO deque of StackObjects
+├── Exile      → set of Cards (with face-down tracking)
+└── CommandZone → set of GameObjects
 ```
 
 Zone operations that add/remove objects must also update the registry. This happens in one of two ways:
@@ -317,10 +312,10 @@ The continuous effect registry is accessible from `GameState`, providing full vi
 public interface ContinuousEffectRegistry {
 
     /// Register a continuous effect.
-    void register(ContinuousEffect effect, ObjectId source, Timestamp timestamp);
+    void register(ContinuousEffect effect, GameObject source, Timestamp timestamp);
 
     /// Unregister all effects from a source.
-    void unregister(ObjectId source);
+    void unregister(GameObject source);
 
     /// All effects active in a specific layer.
     List<RegisteredEffect> effectsInLayer(Layer layer);
@@ -329,10 +324,10 @@ public interface ContinuousEffectRegistry {
     List<RegisteredEffect> allEffects();
 
     /// All effects originating from a specific source.
-    List<RegisteredEffect> effectsFrom(ObjectId source);
+    List<RegisteredEffect> effectsFrom(GameObject source);
 
     /// All effects that apply to a specific object.
-    List<RegisteredEffect> effectsAppliedTo(ObjectId target);
+    List<RegisteredEffect> effectsAppliedTo(GameObject target);
 
     /// Remove effects whose duration has expired.
     void cleanupExpired(GameState state);
@@ -340,7 +335,7 @@ public interface ContinuousEffectRegistry {
     /// Registered effect record.
     record RegisteredEffect(
         ContinuousEffect effect,
-        ObjectId source,
+        GameObject source,
         Timestamp timestamp,
         Duration duration
     ) {}
@@ -387,8 +382,7 @@ GameState
 │   └── manaPool()
 │
 ├── objects()              ← Central object store
-│   ├── findById(id)          O(1) lookup
-│   ├── findZone(id)          O(1) lookup
+│   ├── findZone(object)         O(1) lookup
 │   ├── inZone(zoneType)
 │   ├── ownedBy(player)
 │   └── register / remove
@@ -413,14 +407,11 @@ Player                     ← Identity + choice only
 
 The game state should make common access patterns straightforward:
 
-### Finding any object by ID
+### Finding where an object is
 
 ```java
 // O(1) — no zone scanning
-Optional<GameObject> obj = state.objects().findById(id);
-
-// Where is this object?
-Optional<ZoneType> zone = state.objects().findZone(id);
+Optional<ZoneType> zone = state.objects().findZone(myCard);
 ```
 
 ### Getting cards in a player's hand
@@ -459,10 +450,10 @@ p.isFlipped();
 List<RegisteredEffect> effects = state.continuousEffects().allEffects();
 
 // Effects applying to a specific permanent
-List<RegisteredEffect> onCreature = state.continuousEffects().effectsAppliedTo(creatureId);
+List<RegisteredEffect> onCreature = state.continuousEffects().effectsAppliedTo(creature);
 
 // Effects from a specific source (e.g., an enchantment)
-List<RegisteredEffect> fromEnchantment = state.continuousEffects().effectsFrom(enchantmentId);
+List<RegisteredEffect> fromEnchantment = state.continuousEffects().effectsFrom(enchantment);
 ```
 
 ### Player data
@@ -768,16 +759,16 @@ This phase adds `continuousEffects()` to `GameState`. It can be done independent
 
 ```java
 public interface ContinuousEffectRegistry {
-    void register(ContinuousEffect effect, ObjectId source, Timestamp timestamp);
-    void unregister(ObjectId source);
+    void register(ContinuousEffect effect, GameObject source, Timestamp timestamp);
+    void unregister(GameObject source);
     List<RegisteredEffect> effectsInLayer(Layer layer);
     List<RegisteredEffect> allEffects();
-    List<RegisteredEffect> effectsFrom(ObjectId source);
-    List<RegisteredEffect> effectsAppliedTo(ObjectId target);
+    List<RegisteredEffect> effectsFrom(GameObject source);
+    List<RegisteredEffect> effectsAppliedTo(GameObject target);
     void cleanupExpired(GameState state);
 
     record RegisteredEffect(
-        ContinuousEffect effect, ObjectId source,
+        ContinuousEffect effect, GameObject source,
         Timestamp timestamp, Duration duration
     ) {}
 }
@@ -807,13 +798,12 @@ Add a central object store so that every game object is reachable from `GameStat
 
 ```java
 public interface ObjectRegistry {
-    Optional<GameObject> findById(ObjectId id);
-    Optional<ZoneType> findZone(ObjectId id);
-    Optional<Zone<?>> findZoneInstance(ObjectId id);
+    Optional<ZoneType> findZone(GameObject object);
+    Optional<Zone<?>> findZoneInstance(GameObject object);
 
     void register(GameObject object, ZoneType zone);
-    void updateZone(ObjectId id, ZoneType newZone);
-    void remove(ObjectId id);
+    void updateZone(GameObject object, ZoneType newZone);
+    void remove(GameObject object);
 
     List<GameObject> inZone(ZoneType zone);
     List<GameObject> ownedBy(Player player);
@@ -826,10 +816,10 @@ public interface ObjectRegistry {
 
 **Create** `be.imgn.mtg.engine.state.internal.DefaultObjectRegistry`:
 
-- Two internal maps: `Map<ObjectId, GameObject>` and `Map<ObjectId, ZoneType>`.
-- `findById` and `findZone` are simple map lookups — O(1).
-- `register` adds to both maps; `remove` removes from both; `updateZone` updates the zone map.
-- `inZone`, `ownedBy`, `inZoneOwnedBy` filter over the maps. Can add secondary indexes later if performance matters.
+- An identity-based collection of `LocatedObject(GameObject, Zone<?>)` records.
+- `findZone` is an identity-based lookup — O(1) with an identity map index.
+- `register` adds a `LocatedObject`; `remove` removes it; `updateZone` updates the zone reference.
+- `inZone`, `ownedBy`, `inZoneOwnedBy` filter over the collection. Can add secondary indexes later if performance matters.
 
 #### Step 5.3: Add `objects()` to `GameState`
 
@@ -841,13 +831,11 @@ ObjectRegistry objects();
 
 **Edit** `DefaultGameState` — accept `ObjectRegistry` in constructor; implement `objects()`.
 
-**Remove** `findObject(ObjectId)` and `findZone(ObjectId)` from `GameState`. These are replaced by `objects().findById(id)` and `objects().findZone(id)`.
+**Remove** `findZone(GameObject)` from `GameState`. It is replaced by `objects().findZone(object)`.
 
-#### Step 5.4: Migrate callers of `findObject` and `findZone`
+#### Step 5.4: Migrate callers of `findZone`
 
-**Edit** all call sites of `gameState.findObject(id)` → `gameState.objects().findById(id)`.
-
-**Edit** all call sites of `gameState.findZone(id)` → `gameState.objects().findZoneInstance(id)`.
+**Edit** all call sites of `gameState.findZone(object)` → `gameState.objects().findZoneInstance(object)`.
 
 These are currently in `DefaultGameState` itself and in test code.
 
@@ -864,7 +852,7 @@ for (var card : deck) {
 
 #### Step 5.6: Keep registry in sync during zone changes
 
-Zone changes go through `GameEventProcessor`. The processor (or its resolvers) must call `registry.updateZone(id, newZone)` whenever an object moves zones, and `registry.remove(id)` when a token ceases to exist.
+Zone changes go through `GameEventProcessor`. The processor (or its resolvers) must call `registry.updateZone(object, newZone)` whenever an object moves zones, and `registry.remove(object)` when a token ceases to exist.
 
 This is additive — existing zone operations continue to work, and the registry is updated alongside them. The registry does not replace zones; it supplements them with a global index.
 
@@ -906,7 +894,7 @@ ObjectRegistry provideObjectRegistry() {
 
 | File | Phase | Change |
 |------|-------|--------|
-| `state/GameState.java` | 1, 4, 5 | Add `playerState()`, `continuousEffects()`, `objects()`; remove `findObject()`, `findZone()` |
+| `state/GameState.java` | 1, 4, 5 | Add `playerState()`, `continuousEffects()`, `objects()`; remove `findZone()` |
 | `state/internal/DefaultGameState.java` | 1, 3, 5 | Accept PlayerState map, zone maps, ObjectRegistry |
 | `state/internal/GameStateModule.java` | 1, 3, 4, 5 | Wire PlayerState, zone maps, ContinuousEffectRegistry, ObjectRegistry |
 | `game/internal/PlayerModule.java` | 1, 3 | Provide PlayerState; stop injecting zones into Player |

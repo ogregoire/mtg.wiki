@@ -679,6 +679,7 @@ public record ObjectSnapshot(
 
 ## Related Systems
 
+- [Trigger System](trigger-system.md) - Comprehensive taxonomy of all trigger conditions (Rule 603)
 - [Action Processing](action-processing.md) - How events are processed (replacement, resolution, triggers)
 - [Ability System](ability-system.md) - Triggered abilities that respond to events
 - [State-Based Actions](state-based-actions.md) - Generate events for game state changes

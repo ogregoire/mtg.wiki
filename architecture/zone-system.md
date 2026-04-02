@@ -311,6 +311,67 @@ public non-sealed interface CommandZone extends Zone<GameObject> {
 }
 ```
 
+## Object Storage
+
+All game objects are stored in a central `ObjectStore`. Zones are thin views over the store — they delegate containment, counting, and streaming to it. The store maintains indexed maps for O(1) lookups.
+
+### ObjectStore Architecture
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                      ObjectStore                         │
+│                                                         │
+│  Primary indices:                                       │
+│  ┌─────────────────────────────────────────────────┐    │
+│  │  byZone:  Zone → List<GameObject>               │    │
+│  │  zoneOf:  GameObject → Zone  (reverse lookup)    │    │
+│  └─────────────────────────────────────────────────┘    │
+│                                                         │
+│  Secondary indices:                                     │
+│  ┌─────────────────────────────────────────────────┐    │
+│  │  byController:      Player → List<Permanent>    │    │
+│  │  faceDown:          Set<GameObject>              │    │
+│  │  commandersByOwner: Player → List<Card>          │    │
+│  └─────────────────────────────────────────────────┘    │
+│                                                         │
+│  All comparisons use identity (==), matching MTG's      │
+│  object identity rules.                                 │
+└────────────────────┬────────────────────────────────────┘
+                     │
+       ┌─────────────┼──────────────┐
+       ▼             ▼              ▼
+  ┌──────────┐ ┌──────────┐ ┌────────────┐
+  │   Hand   │ │  Exile   │ │ Battlefield│  ... (all zones)
+  │  (view)  │ │  (view)  │ │   (view)   │
+  └──────────┘ └──────────┘ └────────────┘
+```
+
+### Zone Delegation Patterns
+
+Zones fall into two categories:
+
+**Unordered zones** (Hand, Exile) are pure views — they delegate all operations to ObjectStore.
+
+**Ordered zones** (Library, Graveyard, Stack) maintain their own ordering list for position-dependent operations (`peekTop`, `drawTop`, LIFO) but still call `store.add()`/`store.remove()` to keep the central indices in sync. The ordering list is the source of truth for iteration order.
+
+| Zone | Owns ordering? | Secondary index in store |
+|------|---------------|--------------------------|
+| Hand | No | — |
+| Exile | No | `faceDown` |
+| Battlefield | No | `byController` |
+| CommandZone | No | `commandersByOwner` |
+| Library | Yes (`List<Card>`) | — |
+| Graveyard | Yes (`List<Card>`) | — |
+| Stack | Yes (`Deque<StackObject>`) | — |
+
+### GameState
+
+GameState aggregates zones and delegates cross-zone queries to the store:
+
+- `objects()` → streams all `LocatedObject` entries from the store
+- `findZone(object)` → O(1) reverse lookup via `zoneOf` map
+- `select(selector, perspective)` → streams store objects + players, filtered by selector
+
 ## Future: Zone Change Orchestration
 
 Zone changes will be orchestrated by `GameEventProcessor` (not yet implemented):

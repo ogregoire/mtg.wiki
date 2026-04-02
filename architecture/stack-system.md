@@ -11,89 +11,289 @@ The stack manages spells and abilities waiting to resolve, implementing MTG's LI
 │                  STACK SYSTEM COMPONENTS                      │
 │                                                               │
 │  ┌─────────────────────────────────────────────────────────┐  │
-│  │  StackManager                                           │  │
-│  │  • Owns the stack data structure                        │  │
+│  │  DefaultStack                                           │  │
+│  │  • Owns the stack data structure (Deque<StackObject>)   │  │
 │  │  • Manages push/pop/peek operations                     │  │
-│  │  • Coordinates with PrioritySystem for resolution       │  │
+│  │  • Resolves top of stack via resolve()                  │  │
+│  │  • Delegates effect execution to EffectExecutor         │  │
 │  └────────────────────────┬────────────────────────────────┘  │
 │                           │                                   │
 │       ┌───────────────────┼───────────────────┐               │
 │       ▼                   ▼                   ▼               │
-│  ┌─────────────┐  ┌─────────────────┐  ┌─────────────────┐    │
-│  │   Spell     │  │   Ability       │  │    Resolver     │    │
-│  │  Casting    │  │   Activation    │  │                 │    │
-│  │  Process    │  │   Process       │  │ Executes top    │    │
-│  │             │  │                 │  │ of stack when   │    │
-│  │ Steps       │  │ Steps           │  │ all pass        │    │
-│  │ 601.2a-h    │  │ 602.2a-d        │  │                 │    │
-│  └─────────────┘  └─────────────────┘  └─────────────────┘    │
+│  ┌─────────────┐  ┌─────────────────┐  ┌─────────────────┐   │
+│  │ CastEvent   │  │ AbilityOnStack  │  │ EffectExecutor  │   │
+│  │             │  │                 │  │                 │   │
+│  │ Card→Spell  │  │ Ceases to      │  │ Switches on     │   │
+│  │ via Zone-   │  │ exist after    │  │ sealed Effect   │   │
+│  │ Change-     │  │ resolving      │  │ type, executes  │   │
+│  │ Resolver    │  │                 │  │ against state   │   │
+│  └─────────────┘  └─────────────────┘  └─────────────────┘   │
 │                                               │               │
 │                                               ▼               │
-│                                       ┌─────────────────┐     │
-│                                       │ GameAction      │     │
-│                                       │ Processor       │     │
-│                                       │                 │     │
-│                                       │ Processes       │     │
-│                                       │ resolution      │     │
-│                                       │ events          │     │
-│                                       └─────────────────┘     │
+│                                    ┌─────────────────────┐    │
+│                                    │ GameEventProcessor  │    │
+│                                    │                     │    │
+│                                    │ DrawEvent,          │    │
+│                                    │ DamageEvent,        │    │
+│                                    │ DiesEvent, etc.     │    │
+│                                    └─────────────────────┘    │
 └───────────────────────────────────────────────────────────────┘
 ```
 
-| Component | Responsibility | Called By |
-|-----------|---------------|-----------|
-| `StackManager` | Owns stack, push/pop operations | Casting/Activation processes |
-| `SpellCastingProcess` | Executes Rule 601.2 steps | Player casting spell |
-| `AbilityActivationProcess` | Executes Rule 602.2 steps | Player activating ability |
-| `Resolver` | Resolves top of stack (Rule 608) | Priority system (all pass) |
-| `TriggerQueue` | Holds triggers until they go on stack | Game loop (APNAP ordering) |
+| Component | Responsibility | Location |
+|-----------|---------------|----------|
+| `DefaultStack` | Owns stack, push/pop/resolve operations | `zone.internal.DefaultStack` |
+| `EffectExecutor` | Executes parsed effects against game state | `resolver.EffectExecutor` |
+| `DefaultEffectExecutor` | Switches on sealed `Effect` type | `resolver.internal.DefaultEffectExecutor` |
+| `ResolutionContext` | Carries spell, controller, targets, event processor | `resolver.ResolutionContext` |
+| `SpellContext` | Casting-time decisions (targets) on a `Spell` | `spell.SpellContext` |
+| `ZoneChangeResolver` | Handles CastEvent: card → spell → stack | `resolver.internal.ZoneChangeResolver` |
+| `TriggerQueue` | Holds triggers until they go on stack | `trigger.TriggerQueue` |
 
-### How Does a Spell Get On the Stack?
+## Casting Flow
+
+### Current Implementation
+
+Casting a spell follows a simplified path through the action system:
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│               SPELL CASTING FLOW                              │
+│               SPELL CASTING FLOW (Implemented)                │
 │                                                               │
-│  Player declares intent to cast spell                         │
+│  Player creates PlayerAction.CastSpell(player, card, context) │
 │           │                                                   │
 │           ▼                                                   │
-│  PrioritySystem validates player has priority                 │
+│  DefaultActionExecutor.executeCastSpell()                     │
 │           │                                                   │
-│           ▼                                                   │
-│  SpellCastingProcess.begin(card, player)                      │
+│           ├── Pay mana cost via player.pay(manaCost, ctx)     │
 │           │                                                   │
-│           ├── 601.2a: Move card to stack, announce spell      │
-│           │   └── StackManager.push(spell)                    │
+│           └── Fire CastEvent(card, HAND, player, context)     │
+│                      │                                        │
+│                      ▼                                        │
+│  ZoneChangeResolver.resolveCast()                             │
 │           │                                                   │
-│           ├── 601.2b: Choose modes (if modal)                 │
-│           │   └── Player chooses, stored on Spell             │
-│           │                                                   │
-│           ├── 601.2c: Choose targets                          │
-│           │   └── TargetingSystem validates legality          │
-│           │                                                   │
-│           ├── 601.2d: Divide/distribute (if applicable)       │
-│           │                                                   │
-│           ├── 601.2e: Check legality                          │
-│           │                                                   │
-│           ├── 601.2f: Calculate total cost                    │
-│           │   └── CostCalculator.calculate(...)               │
-│           │                                                   │
-│           ├── 601.2g: Activate mana abilities                 │
-│           │   └── ManaAbilityWindow opens                     │
-│           │                                                   │
-│           └── 601.2h: Pay costs                               │
-│               └── CostPayment.pay(...)                        │
+│           ├── Record LKI for the card                         │
+│           ├── Remove card from source zone                    │
+│           ├── Create Spell via Spell.fromCard(card, caster)   │
+│           │   └── .context(event.context()).build()            │
+│           └── stack.push(spell)                               │
 │                                                               │
-│  Spell is now "cast" → SpellCastEvent fired                   │
-│           │                                                   │
-│           ▼                                                   │
-│  Priority returns to active player                            │
+│  Spell is now on the stack with SpellContext attached          │
 └───────────────────────────────────────────────────────────────┘
 ```
 
-### How Do Triggered Abilities Get On the Stack?
+### SpellContext Flow
 
-Triggered abilities go through a **queue** before reaching the stack:
+`SpellContext` carries casting-time decisions through the entire chain:
+
+```
+PlayerAction.CastSpell(player, card, context)
+        │
+        ▼ context passed to
+CastEvent(card, zone, caster, context)
+        │
+        ▼ context passed to
+Spell.fromCard(card, caster).context(event.context()).build()
+        │
+        ▼ context stored on
+Spell.context() → available at resolution time
+```
+
+Key types:
+
+```java
+// Casting-time decisions stored on the Spell
+record SpellContext(TargetChoices targets) {
+    static SpellContext empty();
+}
+
+// Ordered list of target choices
+record TargetChoices(List<TargetChoice> choices) {
+    static TargetChoices empty();
+    Optional<Selectable> findTarget(Subject subject);
+}
+
+// Maps an effect's subject to the chosen target
+record TargetChoice(Subject subject, Selectable target) {}
+```
+
+## Resolution Flow
+
+### Rule 608.2 — Spell Resolution
+
+When all players pass in succession with a non-empty stack, `DefaultStack.resolve()` pops the top object and resolves it.
+
+**Critical rule**: The spell remains on the stack while its effects execute (Rule 608.2n). It only moves to the graveyard as the final step of resolution.
+
+```
+┌───────────────────────────────────────────────────────────────┐
+│               INSTANT/SORCERY RESOLUTION                      │
+│                                                               │
+│  DefaultStack.resolve()                                       │
+│           │                                                   │
+│           ├── Pop top StackObject                              │
+│           │                                                   │
+│           └── switch on type:                                 │
+│               ├── Spell → resolveSpell(spell)                 │
+│               └── AbilityOnStack → cease to exist             │
+│                                                               │
+│  resolveSpell(spell)                                          │
+│           │                                                   │
+│           └── switch on spell.source():                       │
+│               ├── Card, permanent type:                       │
+│               │   └── battlefield.enter(card, controller)     │
+│               │                                               │
+│               └── Card, non-permanent (instant/sorcery):      │
+│                   ├── executeSpellEffects(spell)               │
+│                   └── PutIntoGraveyardEvent(spell, STACK)     │
+│                                                               │
+│  executeSpellEffects(spell)                                   │
+│           │                                                   │
+│           ├── Find SpellAbility from spell.abilities()         │
+│           │   └── (first Ability that is a SpellAbility)      │
+│           │                                                   │
+│           ├── No SpellAbility or empty effects? → return       │
+│           │                                                   │
+│           ├── Check target legality (Rule 608.2b)             │
+│           │   ├── No targets? → proceed                       │
+│           │   ├── All targets illegal? → fizzle (return)      │
+│           │   └── Some legal? → proceed with all effects      │
+│           │                                                   │
+│           ├── Build ResolutionContext                          │
+│           │   └── (gameState, spell, controller,              │
+│           │       spellContext, eventProcessor)                │
+│           │                                                   │
+│           └── For each effect in SpellAbility.effects():      │
+│               └── effectExecutor.execute(effect, context)     │
+└───────────────────────────────────────────────────────────────┘
+```
+
+### Fizzle Logic (Rule 608.2b)
+
+A spell fizzles when **all** its targets are illegal at resolution time. If at least one target is legal, the spell resolves and all effects execute (even those targeting illegal targets — those individual effects simply fail to do anything).
+
+```java
+private boolean hasLegalTarget(TargetChoices targets, Player controller) {
+    return targets.choices().stream().anyMatch(choice -> {
+        if (choice.subject() instanceof Subject.Select select) {
+            return select.selector().matches(choice.target(), controller);
+        }
+        return true; // Non-Select subjects don't affect fizzle
+    });
+}
+```
+
+Target legality is checked by re-evaluating the original `Selector` against the chosen target. The `Selector.matches(Selectable, Player)` method checks whether the target still satisfies the targeting criteria (correct type, still on battlefield, etc.).
+
+## Effect Execution
+
+### Architecture
+
+Effects are parsed from oracle text into a sealed `Effect` hierarchy (32 permitted types). The `EffectExecutor` translates these parsed effects into game state changes by switching on the sealed type.
+
+```
+┌───────────────────────────────────────────────────────────────┐
+│                    EFFECT EXECUTION                            │
+│                                                               │
+│  Oracle Text                                                  │
+│  "Deal 3 damage to target creature."                          │
+│           │                                                   │
+│           ▼ (parsing, at card load time)                      │
+│  DealDamageEffect(Amount.Exact(3),                            │
+│      Subject.Select(ObjectSelector(creature, target)))        │
+│           │                                                   │
+│           ▼ (stored on)                                       │
+│  SpellAbility(id, oracleText, List<Effect>)                   │
+│           │                                                   │
+│           ▼ (at resolution)                                   │
+│  DefaultEffectExecutor.execute(effect, context)               │
+│           │                                                   │
+│           ├── Resolve subject → look up target from           │
+│           │   SpellContext.targets().findTarget(subject)       │
+│           │                                                   │
+│           ├── Resolve amount → Amount.Exact(3) → 3            │
+│           │                                                   │
+│           └── Fire DamageEvent(spell, PlayerTarget(p), 3,     │
+│               combat=false, infect=false)                     │
+│               via context.eventProcessor().process(...)       │
+└───────────────────────────────────────────────────────────────┘
+```
+
+### ResolutionContext
+
+The context record carries everything needed during effect execution:
+
+```java
+record ResolutionContext(
+    GameState gameState,       // Access to zones, players
+    Spell spell,               // The resolving spell (damage source per Rule 120.2b)
+    Player controller,         // Spell's controller
+    SpellContext spellContext,  // Casting-time decisions (targets)
+    GameEventProcessor eventProcessor  // For firing events
+) {}
+```
+
+The `spell` field is critical: per Rule 120.7, the spell on the stack is the source of damage it deals. The `EffectExecutor` passes `context.spell()` as the source for `DamageEvent`.
+
+### DefaultEffectExecutor
+
+Switches on the sealed `Effect` type. Currently implements 6 of 32 effect types:
+
+| Effect | Implementation | Event Fired |
+|--------|---------------|-------------|
+| `GainLifeEffect` | `player.gainLife(amount)` | (direct mutation) |
+| `DrawEffect` | Peek top of library per card drawn | `DrawEvent` per card |
+| `DealDamageEffect` | Resolve target, build `DamageTarget` | `DamageEvent` |
+| `DestroyEffect` | Resolve target, must be `Permanent` | `DiesEvent(Destroyed)` |
+| `DiscardEffect` | Player chooses cards from hand | `DiscardEvent` per card |
+| `CompoundEffect` | Recursively executes sub-effects | (delegates) |
+
+Remaining 26 effect types throw `UnsupportedOperationException` until implemented.
+
+### Subject Resolution
+
+Effects reference their targets through the `Subject` sealed type:
+
+```java
+sealed interface Subject {
+    record Select(Selector selector) implements Subject {}  // "target creature"
+    record Pronoun(PronounType type) implements Subject {}  // "it", "them"
+    record ThatObject(Optional<TypeMatcher>) implements Subject {} // "that creature"
+}
+```
+
+At resolution, `Subject.Select` is resolved by looking up the chosen target from `SpellContext.targets().findTarget(subject)`. The `findTarget` method matches by subject equality — the same `Subject.Select` instance used in the `Effect` record is used as the key in `TargetChoices`.
+
+### Helper Methods
+
+```java
+// Resolve player reference (currently only YOU/empty supported)
+resolvePlayer(Optional<PlayerReference> ref, ResolutionContext ctx) → Player
+
+// Resolve amount (currently only Exact supported)
+resolveAmount(Amount amount) → int
+
+// Resolve subject to target via SpellContext lookup
+resolveSubject(Subject subject, ResolutionContext ctx) → Selectable
+```
+
+## SpellAbility
+
+`SpellAbility` is a record implementing `Ability`. It stores the parsed effects for instant/sorcery cards:
+
+```java
+record SpellAbility(
+    AbilityId id,
+    String oracleText,
+    List<Effect> effects
+) implements Ability {}
+```
+
+SpellAbility is added to a card's `Abilities` collection during parsing. At resolution, `DefaultStack.executeSpellEffects()` finds it by filtering the spell's abilities for `SpellAbility` instances.
+
+## Triggered Abilities on the Stack
+
+Triggered abilities go through a queue before reaching the stack:
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
@@ -102,7 +302,7 @@ Triggered abilities go through a **queue** before reaching the stack:
 │  Event occurs (e.g., creature dies)                           │
 │           │                                                   │
 │           ▼                                                   │
-│  GameEventProcessor.process(DiesEvent)                       │
+│  GameEventProcessor.process(DiesEvent)                        │
 │           │                                                   │
 │           ├── Resolution: creature moves to graveyard         │
 │           │                                                   │
@@ -130,15 +330,55 @@ Triggered abilities go through a **queue** before reaching the stack:
 └───────────────────────────────────────────────────────────────┘
 ```
 
-### Integration with Other Systems
+## Guice Wiring
 
-| System | Integration Point | Description |
-|--------|------------------|-------------|
-| **Priority System** | Resolution trigger | Resolver runs when all players pass |
-| **Cost System** | Cost calculation | SpellCastingProcess uses CostCalculator at 601.2f |
-| **Ability System** | Ability resolution | AbilityOnStack resolves through Resolver |
-| **Action Processing** | Resolution events | All effects go through GameEventProcessor |
-| **Game Loop** | Trigger flushing | TriggerQueue flushes before priority given |
+| Binding | Module | Provider |
+|---------|--------|----------|
+| `Stack` → `DefaultStack` | `SharedZonesModule` | `provideStack(eventProcessor, gameState, effectExecutor)` |
+| `EffectExecutor` → `DefaultEffectExecutor` | `ResolverModule` | `provideEffectExecutor()` |
+
+## Package Structure
+
+```
+be.imgn.mtg.engine.effect/          # Effect type hierarchy (public)
+    Effect.java                      # Sealed interface (32 permitted types)
+    DealDamageEffect.java            # record(Amount, Subject)
+    DrawEffect.java                  # record(Optional<PlayerReference>, Amount)
+    DestroyEffect.java               # record(Subject, boolean canBeRegenerated)
+    GainLifeEffect.java              # record(Optional<PlayerReference>, Amount)
+    DiscardEffect.java               # record(Optional<PlayerReference>, Amount)
+    CompoundEffect.java              # record(List<Effect>)
+    ...                              # 26 more effect types
+
+be.imgn.mtg.engine.resolver/        # Resolution API (public)
+    EffectExecutor.java              # interface: execute(Effect, ResolutionContext)
+    ResolutionContext.java           # record(GameState, Spell, Player, SpellContext, GameEventProcessor)
+
+be.imgn.mtg.engine.resolver.internal/  # Resolution implementation
+    DefaultEffectExecutor.java       # Switches on sealed Effect type
+
+be.imgn.mtg.engine.spell/           # Spell context (public)
+    SpellContext.java                # record(TargetChoices)
+    TargetChoices.java               # record(List<TargetChoice>)
+    TargetChoice.java                # record(Subject, Selectable)
+
+be.imgn.mtg.engine.zone.internal/   # Stack implementation
+    DefaultStack.java                # resolve() → executeSpellEffects() → EffectExecutor
+```
+
+## Not Yet Implemented
+
+The following are designed but not yet built:
+
+- **Modes** — modal spells ("Choose one —")
+- **X values** — variable costs and effects
+- **Alternative/additional costs** — flashback, kicker, buyback
+- **Copy effects** — copying spells on the stack
+- **Reflexive triggers** — "when you do" clauses during resolution
+- **Pronoun/ThatObject resolution** — "it", "them", "that creature" references
+- **OPPONENT/EACH_PLAYER** — player reference resolution beyond YOU
+- **Variable/Reference amounts** — only `Amount.Exact` is supported
+- **26 remaining effect types** — tap, untap, exile, counter, tokens, etc.
 
 ## Relevant Rules
 
@@ -147,474 +387,15 @@ Triggered abilities go through a **queue** before reaching the stack:
 - **Rule 602**: Activating Abilities
 - **Rule 603**: Handling Triggered Abilities
 - **Rule 608**: Resolving Spells and Abilities
+- **Rule 608.2b**: Target legality check at resolution (fizzle)
+- **Rule 608.2n**: Spell goes to graveyard as final step of resolution
 - **Rule 117**: Timing and Priority
-
-## Stack Overview
-
-The stack is a shared zone where spells and abilities wait to resolve:
-
-```
-┌───────────────────────────────────────────────────────────────┐
-│                           STACK                               │
-│                                                               │
-│  ┌─────────────────────────────────────────────────────────┐  │
-│  │  TOP (resolves next)                                    │  │
-│  │  ┌───────────────────────────────────────────────────┐  │  │
-│  │  │ Lightning Bolt targeting opponent                 │  │  │
-│  │  └───────────────────────────────────────────────────┘  │  │
-│  │  ┌───────────────────────────────────────────────────┐  │  │
-│  │  │ Counterspell targeting Lightning Bolt             │  │  │
-│  │  └───────────────────────────────────────────────────┘  │  │
-│  │  ┌───────────────────────────────────────────────────┐  │  │
-│  │  │ Ability: "When ~ enters, draw a card"             │  │  │
-│  │  └───────────────────────────────────────────────────┘  │  │
-│  │  BOTTOM (added first)                                   │  │
-│  └─────────────────────────────────────────────────────────┘  │
-└───────────────────────────────────────────────────────────────┘
-```
-
-## Stack Objects
-
-```java
-sealed interface StackObject permits Spell, AbilityOnStack {
-    /** Unique identifier */
-    ObjectId id();
-
-    /** Controller of this object on the stack */
-    PlayerId controller();
-
-    /** Targets chosen when put on stack */
-    TargetChoices targets();
-
-    /** Modes chosen when put on stack */
-    ModeChoices modes();
-
-    /** Resolve this object */
-    void resolve(GameState state);
-
-    /** Check if targets are still legal */
-    boolean hasLegalTargets(GameState state);
-}
-```
-
-## Casting Spells (Rule 601)
-
-Casting a spell is a multi-step process:
-
-```
-┌───────────────────────────────────────────────────────────────┐
-│                     CASTING A SPELL                           │
-│                                                               │
-│  601.2a: Announce spell, move to stack                        │
-│           ↓                                                   │
-│  601.2b: Choose modes (if modal)                              │
-│           ↓                                                   │
-│  601.2c: Choose targets                                       │
-│           ↓                                                   │
-│  601.2d: Choose how to divide/distribute effects              │
-│           ↓                                                   │
-│  601.2e: Check legality (can still be cast?)                  │
-│           ↓                                                   │
-│  601.2f: Determine total cost                                 │
-│          (base + additional + increases - reductions)         │
-│           ↓                                                   │
-│  601.2g: Activate mana abilities (if needed)                  │
-│           ↓                                                   │
-│  601.2h: Pay costs                                            │
-│           ↓                                                   │
-│  SPELL IS NOW "CAST" - Triggers fire                          │
-└───────────────────────────────────────────────────────────────┘
-```
-
-### Implementation
-
-```java
-interface SpellCaster {
-    /** Begin the casting process */
-    CastingProcess beginCast(Card card, PlayerId player, CastingContext context);
-}
-
-interface CastingProcess {
-    /** Current step in the casting process */
-    CastingStep currentStep();
-
-    /** Choose modes for modal spells */
-    void chooseModes(ModeChoices modes);
-
-    /** Choose targets */
-    void chooseTargets(TargetChoices targets);
-
-    /** Choose division (for "divided as you choose" effects) */
-    void chooseDivision(DivisionChoices division);
-
-    /** Get the calculated total cost */
-    TotalCost calculateTotalCost();
-
-    /** Pay the costs */
-    void payCosts(CostPayment payment);
-
-    /** Finalize casting (puts spell on stack) */
-    Spell finalize();
-
-    /** Abort casting (illegal or player choice) */
-    void abort();
-}
-
-enum CastingStep {
-    ANNOUNCE,
-    CHOOSE_MODES,
-    CHOOSE_TARGETS,
-    CHOOSE_DIVISION,
-    DETERMINE_COST,
-    ACTIVATE_MANA_ABILITIES,
-    PAY_COSTS,
-    FINALIZED
-}
-```
-
-### Alternative Costs (Rule 118.9)
-
-```java
-interface AlternativeCost extends Cost {
-    /** Description for UI */
-    String description();
-
-    /** Check if this alternative can be used */
-    boolean canUse(Card card, GameState state);
-}
-
-// Examples
-record FlashbackCost(ManaCost cost) implements AlternativeCost {}
-record MorphCost() implements AlternativeCost {}  // Always {3}
-record MiracleCost(ManaCost cost) implements AlternativeCost {}
-```
-
-### Additional Costs (Rule 118.8)
-
-```java
-interface AdditionalCost extends Cost {
-    /** Whether this is mandatory or optional */
-    boolean isOptional();
-
-    /** Description */
-    String description();
-}
-
-// Examples
-record KickerCost(ManaCost cost, boolean multikicker) implements AdditionalCost {}
-record BuybackCost(ManaCost cost) implements AdditionalCost {}
-record EnlistCost() implements AdditionalCost {}  // Tap untapped creature you control
-```
-
-## Activating Abilities (Rule 602)
-
-Similar process to casting spells:
-
-```java
-interface AbilityActivator {
-    /** Begin activation */
-    ActivationProcess beginActivate(
-        ActivatedAbility ability,
-        ObjectId source,
-        PlayerId player
-    );
-}
-
-interface ActivationProcess {
-    void chooseModes(ModeChoices modes);
-    void chooseTargets(TargetChoices targets);
-    void chooseDivision(DivisionChoices division);
-    TotalCost calculateTotalCost();
-    void payCosts(CostPayment payment);
-    AbilityOnStack finalize();
-    void abort();
-}
-```
-
-## Triggered Abilities (Rule 603)
-
-Triggered abilities go on the stack when their trigger condition is met:
-
-```java
-interface TriggerHandler {
-    /** Check if any abilities trigger from an event */
-    List<TriggeredAbilityInstance> checkTriggers(Event event, GameState state);
-
-    /** Put triggered abilities on the stack (APNAP order) */
-    void putOnStack(List<TriggeredAbilityInstance> triggers, Stack stack);
-}
-
-record TriggeredAbilityInstance(
-    TriggeredAbility ability,
-    ObjectId source,
-    PlayerId controller,
-    Event triggeringEvent,
-    /** For intervening "if" clause */
-    Optional<Predicate<GameState>> interveningIf
-) {}
-```
-
-### Trigger Timing
-
-Triggers don't go on stack immediately:
-1. Event occurs
-2. Triggers are identified and queued
-3. Before next player gets priority:
-   - State-based actions checked
-   - Queued triggers put on stack (APNAP order)
-   - Active player gets priority
-
-## Resolution (Rule 608)
-
-When all players pass in succession with a non-empty stack:
-
-```
-┌───────────────────────────────────────────────────────────────┐
-│                        RESOLUTION                             │
-│                                                               │
-│  608.2a: Check if spell/ability has targets                   │
-│           ↓                                                   │
-│  608.2b: Check if all targets are still legal                 │
-│          ├── All illegal → Counter (fizzle)                   │
-│          └── Some legal → Continue with legal ones            │
-│           ↓                                                   │
-│  608.2c-d: Execute instructions in order                      │
-│           ↓                                                   │
-│  For spells:                                                  │
-│  ├── Permanent spell → Enter battlefield                      │
-│  └── Non-permanent → Move to graveyard (or exile, etc.)       │
-│           ↓                                                   │
-│  For abilities:                                               │
-│  └── Ability ceases to exist                                  │
-│           ↓                                                   │
-│  State-based actions checked, triggers queued                 │
-└───────────────────────────────────────────────────────────────┘
-```
-
-### Implementation
-
-```java
-interface StackResolver {
-    /** Resolve the top of the stack */
-    ResolutionResult resolveTop(Stack stack, GameState state);
-}
-
-sealed interface ResolutionResult {
-    record Resolved(StackObject object, List<Effect> effectsApplied) implements ResolutionResult {}
-    record Countered(StackObject object, CounterReason reason) implements ResolutionResult {}
-    record Fizzled(StackObject object) implements ResolutionResult {}  // All targets illegal
-}
-
-enum CounterReason {
-    SPELL_OR_ABILITY,    // Countered by another effect
-    FIZZLE,              // All targets became illegal
-    RULES                // Game rules (e.g., illegal when resolving)
-}
-```
-
-## Targets
-
-Targets are chosen when spells/abilities are put on stack:
-
-```java
-record TargetChoices(List<TargetInstance> targets) {
-    /** Check if all targets are still legal */
-    boolean allLegal(GameState state) {
-        return targets.stream().allMatch(t -> t.isLegal(state));
-    }
-
-    /** Get legal targets only */
-    List<TargetInstance> legalTargets(GameState state) {
-        return targets.stream().filter(t -> t.isLegal(state)).toList();
-    }
-}
-
-record TargetInstance(
-    TargetRequirement requirement,  // What can be targeted
-    ObjectOrPlayer target,          // What was chosen
-    int targetIndex                 // Which "target" in the text
-) {
-    boolean isLegal(GameState state) {
-        return requirement.isLegal(target, state);
-    }
-}
-
-sealed interface ObjectOrPlayer {
-    record Object(ObjectId id) implements ObjectOrPlayer {}
-    record Player(PlayerId id) implements ObjectOrPlayer {}
-}
-```
-
-### Target Legality (Rule 608.2b)
-
-A target is illegal if:
-- It no longer exists
-- It's no longer in the correct zone
-- It no longer matches the targeting restriction
-- It has protection from the source
-- It has shroud/hexproof (if opponent controls source)
-
-## Modes
-
-Modal spells have modes chosen during casting:
-
-```java
-record ModeChoices(List<Mode> chosenModes) {}
-
-record Mode(
-    int index,           // Which mode (1, 2, 3...)
-    String text,         // The mode's text
-    Effect effect,       // What happens
-    List<TargetRequirement> targets  // Targets specific to this mode
-) {}
-
-interface ModalSpell {
-    /** Available modes */
-    List<Mode> modes();
-
-    /** How many modes to choose (e.g., "Choose one", "Choose two") */
-    ModeSelection modeSelection();
-
-    /** Whether modes can be chosen multiple times */
-    boolean canRepeatModes();
-}
-
-record ModeSelection(int min, int max, boolean exactly) {}
-```
-
-## Mana Abilities (Rule 605)
-
-Mana abilities don't use the stack:
-
-```java
-interface ManaAbility extends ActivatedAbility {
-    /** Mana abilities resolve immediately */
-    @Override
-    default boolean usesStack() { return false; }
-
-    /** Produce mana */
-    ManaProduction produce(GameState state);
-}
-
-// Mana abilities can be activated during casting (Rule 601.2g)
-interface ManaAbilityWindow {
-    /** Activate mana abilities to pay costs */
-    void activateManaAbilities(CostRequirement remaining);
-}
-```
-
-## Special Cases
-
-### Split Second (Rule 702.61)
-
-```java
-interface SplitSecond {
-    /** While a spell with split second is on the stack */
-    boolean canCastSpells();  // false
-    boolean canActivateAbilities();  // false (except mana abilities)
-    boolean canTakeSpecialActions();  // true (some)
-}
-```
-
-### Copy on Stack (Rule 707.10)
-
-When copying a spell:
-
-```java
-interface SpellCopier {
-    /** Copy a spell on the stack */
-    Spell copy(Spell original, PlayerId newController);
-
-    /** Copy with new targets */
-    Spell copyWithTargets(Spell original, PlayerId newController, TargetChoices newTargets);
-}
-```
-
-### Reflexive Triggers (Rule 603.12)
-
-Some spells have "when you do" clauses that trigger during resolution:
-
-```java
-interface ReflexiveTrigger {
-    /** The condition ("when you do") */
-    TriggerCondition condition();
-
-    /** Effect that triggers */
-    Effect effect();
-
-    /** Triggers during resolution, goes on stack after */
-    void checkDuringResolution(GameState state);
-}
-```
-
-## Stack Manipulation
-
-Effects can interact with the stack:
-
-```java
-interface StackManipulation {
-    /** Counter a spell or ability */
-    void counter(ObjectId stackObjectId, Cause cause);
-
-    /** Copy a spell */
-    Spell copySpell(ObjectId spellId, PlayerId newController);
-
-    /** Change targets of a spell */
-    void changeTargets(ObjectId stackObjectId, TargetChoices newTargets);
-
-    /** Add to a player's mana pool during resolution */
-    void addMana(PlayerId player, ManaAmount amount);
-}
-```
-
-## Implementation Notes
-
-### Casting Cost Lock-in
-
-Costs are determined at step 601.2f and don't change:
-
-```java
-record LockedCosts(
-    ManaCost manaCost,
-    List<AdditionalCost> additionalCosts,
-    int totalManaValue  // For X spells, includes X
-) {}
-```
-
-### Illegal Action Rollback (Rule 732)
-
-If a casting/activation becomes illegal, the game state rewinds:
-
-```java
-interface GameStateCheckpoint {
-    /** Create a checkpoint before casting begins */
-    Checkpoint create(GameState state);
-
-    /** Rollback to checkpoint if casting fails */
-    void rollback(Checkpoint checkpoint);
-}
-```
-
-### X Values
-
-X is determined during casting and locked:
-
-```java
-interface XValueDetermination {
-    /** Get X value for a spell */
-    int determineX(Spell spell, CostCalculation costs);
-
-    /** X in mana cost (paid) */
-    int xInManaCost();
-
-    /** X defined by ability ("X is the number of...") */
-    Optional<Integer> xDefinedByAbility(GameState state);
-}
-```
+- **Rule 120.2b**: Spell on stack is source of damage it deals
 
 ## Related Systems
 
-- [Turn Tracker](turn-tracker.md) - Priority and resolution timing
-- [Cost System](cost-system.md) - Cost calculation and payment
-- [Event System](event-system.md) - Spell cast and resolve events
-- [Ability System](ability-system.md) - Ability types and activation
+- [Turn Tracker](turn-tracker.md) — Priority and resolution timing
+- [Cost System](cost-system.md) — Cost calculation and payment
+- [Event System](event-system.md) — Spell cast and resolve events
+- [Ability System](ability-system.md) — Ability types and activation
+- [Trigger System](trigger-system.md) — Trigger conditions and queuing
